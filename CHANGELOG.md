@@ -6,6 +6,16 @@
 
 > 版本主题：**用一道真实 benchmark 题（ARC-Bench S01）把流水线跑穿，让真实数据/真实布局/真实执行顺序暴露纸面分析发现不了的缺陷，逐一修到根因；把"审计零副作用"提升为全局不变量；把评审面板从"同模型三次采样"接成真异构；并让"稳定产出"第一次可核验**。按 VERSIONING §2.3，新增引用切题性门 / `ledger` CLI / 评审异构 opt-in / 全局证据护栏属新链路 + 行为改变，故从 1.7.4 补丁号收为次版本 1.8.0。**基线 744 → 835 测试全绿，ci_check PASS，security_scan --self-test 26/26**；每阶段均在干净 clone 复验。承接 [1.7.4] 的信任根加固，本轮全部改动带回归测试与真实运行实测背书。
 
+### 0. 许可证变更：PolyForm Noncommercial 1.0.0 → MIT（2026-11-26）
+
+> 本节记录在 1.8.0 定版之后发生的许可变更。**版本号不变**：许可是法律声明而非代码行为，`VERSIONING.md` 没有任何条款要求随许可变更升版，且 1.8.0 已被用户明确锁定。下面 [A]–[C] 三节是 1.8.0 本身的定版记录，原样保留。
+
+- LICENSE 由 PolyForm Noncommercial License 1.0.0 换回 **MIT License**，版权声明沿用 `Copyright (c) 2026 GewisLab`（与 PolyForm 版 Required Notice 的主体一致，未改）。
+- 同步的位置共 6 处，漏一处就会自相矛盾：`package.json` 的 `license`、`CITATION.cff` 的 `license`、根 `SKILL.md` frontmatter 的 `license`、`README.md` 与 `README.zh.md` 的徽章与 License/许可证小节。`skills/` 下 28 个 SKILL.md **都没有** license frontmatter 字段，无需改动（此前关于「29 个 SKILL.md frontmatter 全锁版本」的记录只涉及 version 字段）。
+- 语义变化只有一条：**商用不再需要单独购买商业授权**，修改、再分发、闭源集成均在保留版权与许可声明的前提下被允许。个人/科研/教育用途原本就被 PolyForm 覆盖，实际无变化。
+- `ci_check` 只锁 version 一致性（package.json / CITATION.cff / 两个 README），**不锁 license 一致性**——所以本次改动的 6 处没有机械门保护，靠人工核对。若日后再加许可门，应把这 6 处一并纳入。
+- 下方 [D] 节「许可证变更：MIT → PolyForm Noncommercial 1.0.0」是 1.7.x 时期的历史记录，**按原样保留、未回改**——CHANGELOG 记录的是「当时发生了什么」，不是「现在希望当时发生了什么」。
+
 ### A. ARC-Bench S01 真实端到端运行驱动的修复
 
 用真实 benchmark 题（ARC-Bench S01：bootstrap 区间在轻尾/偏斜/重尾数据下的覆盖率；55 题题库在 HuggingFace `AIMING-Lab-UNC/ARC-Bench`，MIT，此前记录的 GitHub 仓库已 404）跑了一遍 Mode A 全链。**论文本身只是测试载体，但它把五个纸面分析发现不了的缺陷打了出来**——全部是真实布局/真实数据才触发的。
