@@ -301,8 +301,15 @@ class Kernel:
             # _checkpoint_satisfied() reads only the FIRST run_started event;
             # a later forged duplicate cannot override it, and rewriting
             # RUNSTATE's flags cannot bypass a human checkpoint.
+            #
+            # `host` travels the same road for the same reason: the ledger row
+            # has to be able to tell a mock-host smoke run from a real
+            # research run, and it must not have to trust the writable snapshot
+            # to do it. A ledger row whose host came from RUNSTATE is a row
+            # whose host could have been edited.
             self.log.emit("0", "run_started",
                           {"run_id": run_id, "problem": problem, "effort": effort,
+                           "host": host or "manual",
                            "flags": dict(flags_doc)})
             take_lock(self.ws)
         else:
