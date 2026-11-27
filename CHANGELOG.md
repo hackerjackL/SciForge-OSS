@@ -16,6 +16,13 @@
 - `ci_check` 只锁 version 一致性（package.json / CITATION.cff / 两个 README），**不锁 license 一致性**——所以本次改动的 6 处没有机械门保护，靠人工核对。若日后再加许可门，应把这 6 处一并纳入。
 - 下方 [D] 节「许可证变更：MIT → PolyForm Noncommercial 1.0.0」是 1.7.x 时期的历史记录，**按原样保留、未回改**——CHANGELOG 记录的是「当时发生了什么」，不是「现在希望当时发生了什么」。
 
+### 0-1. 勘误：[1.5.0] 实测记录中 RSI 合入提交的哈希（2026-11-27）
+
+> 与上一节同纪律：只追加勘误、不回改历史条目。订正的是一条**记录事实错误**（哈希写错），不是改写当时的结论。
+
+- **[1.5.0] §「实测记录」第 4 条**写「修基线后重跑 held-out 0.76 → 合入 commit `158fc16` ✓」。`158fc16` 在本仓库**不存在**（`git cat-file -t 158fc16` → `fatal: Not a valid object name`）；该次合入的实际提交是 **`4b0151a`**——`evolve(evo_1790355930): merge skill patch score=0.88 held_out=0.76 (RSI loop 1: L1 loopback signal -> idea-discovery pre-screen note)`，改动 `skills/meta-skills/idea-discovery/SKILL.md`（+2 行）。其 score=0.88 / held_out=0.76 与第 4 条叙述逐字对应，可确认为同一事件。
+- 第 4 条所述 RSI 闭环结论（probe 拦截平坦评分器×2 → 判别力建立 good 0.5 / corrupt 0.0 → PUCT 6 候选 → 0.88 胜出 → 坏合入被 ci_check 拦截并回滚 → 重跑 held-out 0.76 → 合入）本身不受影响，**仅哈希字段订正**。
+
 ### A. ARC-Bench S01 真实端到端运行驱动的修复
 
 用真实 benchmark 题（ARC-Bench S01：bootstrap 区间在轻尾/偏斜/重尾数据下的覆盖率；55 题题库在 HuggingFace `AIMING-Lab-UNC/ARC-Bench`，MIT，此前记录的 GitHub 仓库已 404）跑了一遍 Mode A 全链。**论文本身只是测试载体，但它把五个纸面分析发现不了的缺陷打了出来**——全部是真实布局/真实数据才触发的。

@@ -372,8 +372,8 @@ SciForge-OSS/
 │   │   ├── idea-discovery/          # MCTS-enhanced idea generation (4 perspectives incl. empirical)
 │   │   ├── universal-retrieval/     # literature search + multi-layer anti-hallucination (mihomo proxy)
 │   │   ├── unified-plotting/        # publication-quality figures (PDF+SVG dual; 16:9; d2 for diagrams)
-│   │   ├── dynamic-sandbox/         # lightweight numerical sanity checks (Python/numpy)
-│   │   ├── dynamic-tooling/         # on-the-fly tooling for the sandbox
+│   │   ├── dynamic-sandbox/         # lightweight numerical sanity checks (Python/numpy); DAG co-skill at 6a/6b/6c
+│   │   ├── dynamic-tooling/         # on-the-fly tooling for the sandbox; DAG co-skill at 6b/6c — tools land under src/, never tools/
 │   │   ├── domain-learner/          # learns domain signature from literature (sole writer)
 │   │   ├── domain-signature/        # rule-based signature hint (optional fast-path)
 │   │   └── novelty-check/          # novelty detection

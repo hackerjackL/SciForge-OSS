@@ -194,7 +194,7 @@ import sympy as sp
 
 ### Step 10: Notify Downstream
 
-- `/dynamic-sandbox` → if numerical verification of the symbolic result is needed, pass the SymPy script + parameters
+- `/dynamic-sandbox` → if numerical verification of the symbolic result is needed, pass the SymPy script + parameters (this skill is a co-skill on phase 6a, so the graph loads it with the phase bundle)
 - `/logic-verification` → after derivation completes, verify its 6-dim logical consistency
 - `/leakage-audit` → audit the derivation chain for Type I logic gaps + Type IV empirical escape
 - `/result-to-claim` → gate what claims the derivation supports (3-fidelity ladder)

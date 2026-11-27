@@ -18,10 +18,18 @@ Runs five checks and prints a PASS/FAIL summary table:
   2. version-consistency  package.json "version" must equal CITATION.cff
                           "version:" and every semver mentioned on
                           version-bearing lines of README.md / README.zh.md.
-  3. plotting-module      py_compile the four plotting modules, then run
+  3. node-count          kernel/config/phasegraph.json is counted and every
+                          prose claim of the pipeline's node count ("26-node
+                          DAG", "26 节点") anywhere in the repo's Markdown —
+                          plus the graph's own source_contract — must equal
+                          that number. The count used to be pinned in ~24
+                          files with nothing comparing them to the executable
+                          topology, so adding or dropping a phase left every
+                          one of them silently stale.
+  4. plotting-module      py_compile the four plotting modules, then run
                           `render_figure.py --doctor` and require exit 0
                           (non-zero => toolchain DEGRADED => CI failure).
-  4. test-suite           the repo's own gates, executed end-to-end:
+  5. test-suite           the repo's own gates, executed end-to-end:
                           pytest tests/ (missing pytest => FAIL with hint),
                           validate_verdicts.py on the e2e mock-verdict
                           fixture, and security_scan.py --self-test.
@@ -56,6 +64,46 @@ MD_LINK_RE = re.compile(r"\]\(\s*<?([^)<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 IMG_SRC_RE = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
 SEMV_RE = re.compile(r"v?\d+\.\d+\.\d+")
 SKIP_SCHEMES = ("http://", "https://", "mailto:", "ftp://", "tel:", "data:")
+
+# ---------------- node-count consistency ----------------
+GRAPH_REL = "kernel/config/phasegraph.json"
+
+# A node-count claim: "<int>" glued to node/nodes/节点 with at most a hyphen or
+# spaces between them ("26-node DAG", "26-Node DAG Loop", "26 nodes",
+# "26 节点"). Three fixed-width lookbehinds keep it honest without a parser:
+#   (?<![\w.])        not the tail of an identifier or a dotted version
+#                     ("v1.5.0 node count" must not read as a claim of 0)
+#   (?<!CMP)          not directly after a comparator ("5+ nodes", "5-20 nodes")
+#   (?<!CMP_SP\s)     not after a spacing comparator ("≤ 4 nodes")
+# Without those, the figure/diagram contracts ("d2 (5+ nodes)", "≤ 4 nodes,
+# trivial", "5-20 nodes, architecture/flow/pipeline") read as pipeline claims.
+# The spaced guard deliberately omits dashes: "≤ 4 nodes" is a figure budget,
+# "— 26 nodes" is a real claim.
+NODE_COUNT_CLAIM_RE = re.compile(
+    r"(?<![\w.])(?<![<>=\-–—+≤≥])(?<![<>+≤≥]\s)"
+    r"(\d+)\s*-?\s*(?:nodes?|节点)(?![A-Za-z0-9_])", re.IGNORECASE)
+# "N nodes" alone is still ambiguous in prose, so a non-hyphenated claim is only
+# read as a PIPELINE claim when its line is also about the pipeline. This is
+# what separates "for each of the 26 nodes (read kernel/config/phasegraph.json)"
+# from "**D1 节点注册 + fork**" and "8 节点链被物化成 65 条全互连毛线".
+NODE_COUNT_ANCHOR_RE = re.compile(
+    r"DAG|\bpipeline\b|phasegraph|auto-pipeline|orchestrat|\bphases?\b"
+    r"|拓扑|流水线|研究流程|\bloop\b")
+# Docs that MUST pin the count. A wrong number is the failure this check was
+# written for; a DELETED claim is the same drift wearing a disguise, so these
+# canonical files are required to still carry one.
+NODE_COUNT_PINNED_DOCS = (
+    "SKILL.md",
+    "README.md",
+    "README.zh.md",
+    "AGENT_GUIDE.md",
+    "skills/orchestrator/auto-pipeline/SKILL.md",
+    "CHANGELOG.md",
+)
+# Local, gitignored run workspaces: their docs are records of a PAST run, not
+# claims about the current topology. Scanning them would make a stale local
+# artifact an unfixable CI failure, which is how a check gets switched off.
+NODE_COUNT_SKIP_PREFIXES = ("runs/",)
 
 
 def iter_markdown_files(root: Path):
@@ -215,6 +263,96 @@ def check_version_consistency(root: Path) -> tuple[bool, list[str]]:
         problems.insert(0, f"version mismatch across files: {distinct}")
     return (not problems and bool(found), problems or
             [f"all sources agree on version {distinct[0]}" if distinct else "no versions found"])
+
+
+def _node_count_claims(text: str) -> list[tuple[int, int]]:
+    """(line, claimed) for every pipeline node-count claim in `text`."""
+    out: list[tuple[int, int]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not NODE_COUNT_ANCHOR_RE.search(line):
+            continue
+        for m in NODE_COUNT_CLAIM_RE.finditer(line):
+            out.append((lineno, int(m.group(1))))
+    return out
+
+
+def check_node_count(root: Path) -> tuple[bool, list[str]]:
+    """Return (ok, messages). The prose node count must match the graph.
+
+    The pipeline's node count is a load-bearing public number — "26-node DAG"
+    is pinned across the root SKILL.md, both READMEs, AGENT_GUIDE, the
+    orchestrator SKILL.md, the CHANGELOG and ~18 shared-reference/support
+    docs. Nothing ever compared those claims with the executable topology, so
+    a phase added to (or dropped from) kernel/config/phasegraph.json left
+    every one of them silently wrong. This check counts the real nodes and
+    requires every claim to agree.
+
+    tests/test_e2e_smoke.py already pins the orchestrator's Quick Reference,
+    H1 title and Phase Mode Table against the graph; this covers the rest of
+    the repo's prose, which had no protection at all.
+    """
+    graph_path = root / GRAPH_REL
+    problems: list[str] = []
+    if not graph_path.is_file():
+        return (False, [f"{GRAPH_REL}: not found — the executable topology "
+                        "is missing, so no node count can be verified"])
+    try:
+        graph_text = graph_path.read_text(encoding="utf-8", errors="replace")
+        spec = json.loads(graph_text)
+    except (OSError, ValueError) as exc:
+        return (False, [f"{GRAPH_REL}: unreadable ({exc})"])
+    phases = spec.get("phases")
+    if not isinstance(phases, list) or not phases:
+        return (False, [f"{GRAPH_REL}: no non-empty 'phases' list — "
+                        "nothing to count"])
+
+    actual = len(phases)
+    # the graph's own self-description is the claim most likely to be missed,
+    # because it lives in the very file being edited
+    claims: list[tuple[str, int, int]] = [
+        (GRAPH_REL, lineno, claimed)
+        for lineno, claimed in _node_count_claims(graph_text)
+    ]
+    pinned_missing: list[str] = []
+    for md in iter_markdown_files(root):
+        rel = md.relative_to(root).as_posix()
+        if rel.startswith(NODE_COUNT_SKIP_PREFIXES):
+            continue
+        try:
+            text = _strip_code_fences(md.read_text(encoding="utf-8",
+                                                   errors="replace"))
+        except OSError as exc:
+            problems.append(f"{rel}: unreadable ({exc})")
+            continue
+        found = _node_count_claims(text)
+        if not found and rel in NODE_COUNT_PINNED_DOCS:
+            pinned_missing.append(rel)
+        claims.extend((rel, lineno, claimed) for lineno, claimed in found)
+    for rel in NODE_COUNT_PINNED_DOCS:
+        if rel in pinned_missing:
+            problems.append(f"{rel}: no node-count claim — this doc is required "
+                            "to pin the count (a deleted claim is the same drift "
+                            "as a wrong one)")
+        elif not (root / rel).is_file():
+            problems.append(f"{rel}: missing — this doc is required to pin the "
+                            "pipeline's node count (update NODE_COUNT_PINNED_DOCS "
+                            "if it was renamed)")
+
+    if not claims:
+        return (False, ["no document in the repo pins the pipeline's node "
+                        f"count, and {GRAPH_REL} encodes {actual} — the "
+                        "topology is undocumented"])
+    for rel, lineno, claimed in claims:
+        if claimed != actual:
+            problems.append(f"{rel}:{lineno} claims {claimed} nodes, "
+                            f"{GRAPH_REL} encodes {actual}")
+    if problems:
+        return (False, problems)
+
+    files = sorted({rel for rel, _ln, _c in claims})
+    return (True, [f"{GRAPH_REL} encodes {actual} nodes; "
+                   f"{len(claims)} prose claim(s) across {len(files)} "
+                   f"file(s) all agree"])
 
 
 def check_plotting(root: Path) -> tuple[bool, list[str]]:
@@ -448,7 +586,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="ci_check.py",
         description="SciForge-OSS single CI entry point: environment "
                     "health + markdown link scan + version consistency + "
-                    "plotting module + test suite.",
+                    "node-count consistency + plotting module + test suite.",
     )
     parser.add_argument(
         "--repo-root", type=Path, default=DEFAULT_ROOT,
@@ -471,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
         "environment": lambda: check_environment(root),
         "markdown-links": lambda: check_markdown_links(root),
         "version-consistency": lambda: check_version_consistency(root),
+        "node-count": lambda: check_node_count(root),
         "plotting-module": lambda: check_plotting(root),
         "test-suite": lambda: check_test_suite(root),
     }

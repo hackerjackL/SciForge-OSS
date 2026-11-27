@@ -142,8 +142,10 @@ If validation fails, return a structured error.
 
 ## Invoking Downstream Skills
 
-- `/dynamic-tooling` — when the standard libraries are insufficient, let this skill create tools dynamically
+- `/dynamic-tooling` — when the standard libraries are insufficient, let this skill create tools dynamically. A tool it authors is **WORKSPACE SOURCE, not a new import root**: it lands under `src/` (or `experiments/`) and is imported as a sibling module, never as a package under `tools/` — `tools/` sits outside `dep_gate`'s scan surface, so an import root there would be silently exempt rather than refused
 - `/theory-derivation` — when symbolic derivation is needed, invoke the derivation first, then verify numerically
+
+> **DAG wiring (v1.8.1)**: this skill is a **co-skill** on phases 6a, 6b and 6c (the `skills` list in `kernel/config/phasegraph.json`), so the graph loads it with those phases' bundles — it is dispatched by the pipeline, not only invoked ad hoc.
 
 ## Shared Contract References
 

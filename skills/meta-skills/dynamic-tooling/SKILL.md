@@ -125,7 +125,7 @@ Run the tool against a minimal test case:
 
 **When the test passes:**
 - Compute the SHA-256 hash of the source file
-- Register in `tools/registry.json`
+- Record it in the workspace tool manifest (Step 5) — a manifest entry is for discoverability only; it does not make the tool an importable package
 
 **When the test fails (retry at most max_retries times):**
 - Return the traceback
@@ -134,12 +134,18 @@ Run the tool against a minimal test case:
 
 ### Step 5: Register and Document
 
+**Where a tool may live (v1.8.1 ruling — the dep_gate conflict, resolved by scoping this skill, NOT by loosening the gate).** A tool authored here is **WORKSPACE SOURCE, not a new import root**: write it under `src/` (or `experiments/`) and import it as a sibling module (`from my_tool import parse`). Do **not** make it an importable package under `tools/` and import it as `from tools.my_tool import ...`:
+- `tools/` is neither a `dependencies.json` tier nor one of `dep_gate`'s local-root scan dirs (`src/` `figures/` `experiments/`), so the 6b/6c `dep_gate` boundary FAILs on such an import;
+- and `dep_gate`'s scan *targets* are only `src/` and `figures/`, so a tool under `tools/` sits outside the scan surface entirely — its own imports would go **unchecked** and reproducibility would be lost. Being silently exempt from a gate is worse than being refused by one.
+
+A manifest entry for discoverability is fine; making the tool an importable package is what is out of scope. `scripts/dep_gate.py` and `kernel/config/dependencies.json` are deliberately unchanged — the tool lands where the existing gates already look.
+
 **Persistent tool:**
 ```json
 {
   "name": "tool_name",
   "version": "1.0.0",
-  "path": "tools/tool_name/tool_name.py",
+  "path": "src/tool_name.py",
   "hash": "sha256:...",
   "description": "...",
   "input_schema": "...",
@@ -150,9 +156,9 @@ Run the tool against a minimal test case:
 ```
 
 **Temporary tool:**
-- Write to `tools/temp/{session_id}_{tool_name}.py`
+- Write to `src/{session_id}_{tool_name}.py` (or under `experiments/` when it belongs to one experiment's tree)
 - Return the file path and usage instructions
-- Do not register in `registry.json`
+- Do not add it to the manifest
 
 ### Step 6: Return to the Caller
 
@@ -160,10 +166,10 @@ Run the tool against a minimal test case:
 {
   "status": "one of: created | updated | failed",
   "tool_name": "custom_parser",
-  "path": "tools/custom_parser/custom_parser.py",
+  "path": "src/custom_parser.py",
   "entry_point": "custom_parser.parse(input_data)",
   "smoke_test": "one of: passed | failed",
-  "usage": "from tools.custom_parser import parse; result = parse(data)"
+  "usage": "from custom_parser import parse; result = parse(data)"
 }
 ```
 

@@ -10,7 +10,7 @@
 | DeepMind 模式 | 来源 | 我们的实现 | 位置 |
 |---|---|---|---|
 | Evaluator 契约 + 评估级联 | AlphaEvolve | HybridDomain cascade: CI/golden → research_validity → LLM judge | kernel/sciforge/evolve.py |
-| 防 reward-hacking（评分器冻结+泛化切分） | AlphaEvolve | FROZEN_PREFIXES + 三分片 held-out + probe 预检 | evolve.py S12/S13/S16 |
+| 防 reward-hacking（评分器冻结+泛化切分） | AlphaEvolve | 评分器冻结（FROZEN_PREFIXES）与 probe 预检（4 项判别力，平坦评分器拒绝开跑）已落地；三分片 held-out 仅落地**资格校验**（`split_shards` + `heldout_viability`，test 片不足即拒报），**打分未落地**——无分片可评分的 Domain，`held_out` 显式返回 `{"reported": False, "reason": "held_out_not_scorable"}` | evolve.py S12/S13/S16 |
 | 生成→验证→强化 | AlphaProof | LESSONS.verified_proofs（仅 PASS 进先验）+ memory 索引 | pipeline.py / memory.py |
 | 主动学习回流 | GNoME | retrain_from_results → domain-signature | domain-adaptation-contract.md |
 | 神经-符号分工 | AlphaGeometry | LLM 出构造，SymPy/机械门严格验证 | theory-derivation + gates |

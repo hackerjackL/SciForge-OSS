@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "source_contract": "skills/orchestrator/auto-pipeline/SKILL.md v1.7.2 (26-node DAG)",
-  "comment": "Executable encoding of the pipeline: knowledge stays in skills/ (Markdown), control lives here. Gates run as code at boundaries; loopbacks L1-L13 enforced by kernel.",
+  "comment": "Executable encoding of the pipeline: knowledge stays in skills/ (Markdown), control lives here. Gates run as code at boundaries; all 13 loop-backs of the contract's Loop-Back Integrity Registry are encoded here (L1, L2 at 2.5; L3 at 2; L4 at 5; L5, L6 at 6b; L7 at 6c; L8 at 7; L9 at 8; L10, L11, L13 at 14; L12 at 13) and enforced by the kernel. `loopback` (singular) is a phase's primary/legacy block and is what rep.py compiles into REP fallbacks; `loopback_alt` carries the additional blocks declared on the same phase. A block that declares `condition` is condition-gated (it fires only when its mechanical predicate holds); a block without one fires on any FAIL/WARN verdict, which is the pre-v1.8 behaviour. A block that declares `shared: \"ba\"` (L7, L11) is charged to the globally shared BA pool in RUN_BUDGET.json instead of a private counter — see the loopback_budget_ownership invariant. The `ba` sub-block nested inside L10's `loopback` is REP declaration only (rep.compile_rep reads it); the engine never reads it. CO-SKILLS (v1.8.1): a phase may need more than one skill contract. `skill` stays the single-string primary and remains the only field the kernel's phase_entered event and every pre-v1.8.1 consumer reads; `skills` is the full load list and MUST carry the primary as its first entry (bundle.phase_skills falls back to `skill` when `skills` is absent, so a phase that declares neither is simply kernel-native). Phases 6a/6b/6c declare co-skills this way — dynamic-sandbox everywhere, dynamic-tooling at 6b/6c — because those skills are already named as references by theory-derivation (Step 10 Notify Downstream) and experiment-execution (toy-mode execution + See Also), so the wiring existed in prose and nowhere executable. The node count is unchanged at 26: adding nodes would break the pinned nxt(\"6\") routing and the seven-plus prose claims of \"26-node\", and the sandbox capability is already mandatory (execution.sandbox_cmd builds the Seatbelt/bwrap profile and security_scan gates it, smoke_gate replays it at 6c), so a dedicated sandbox node would either re-execute or idle. dynamic-tooling contradicts dep_gate as written; that conflict is resolved explicitly in skill_scopes below rather than left implicit.",
   "effort_limits": {
     "lite": {
       "wall_clock_seconds_max": 43200,
@@ -104,6 +104,18 @@
         "target": "2",
         "budget": 3
       },
+      "loopback_alt": [
+        {
+          "id": "L2",
+          "on": "FALSIFIED",
+          "condition": "falsified",
+          "target": null,
+          "budget": 1,
+          "per_idea": true,
+          "action": "record the idea elimination in refine-logs/failed_ideas.json and continue evaluating the next candidate",
+          "exhaustion": "all candidates eliminated -> BLOCKED"
+        }
+      ],
       "next": "2.5b"
     },
     {
@@ -137,6 +149,15 @@
         "check": "hash",
         "path": ".sciforge/verdicts/REGISTRY_HASH.txt"
       },
+      "loopback": {
+        "id": "L4",
+        "on": "hash_lock_mismatch",
+        "condition": "registry_hash_mismatch",
+        "target": "5",
+        "budget": 3,
+        "action": "rebuild the method registry and re-lock REGISTRY_HASH.txt",
+        "exhaustion": "BLOCKED"
+      },
       "next": "6",
       "checkpoint_after": "method-approval"
     },
@@ -159,6 +180,10 @@
       "id": "6a",
       "name": "theory-derivation",
       "skill": "skills/support/theory-derivation/SKILL.md",
+      "skills": [
+        "skills/support/theory-derivation/SKILL.md",
+        "skills/meta-skills/dynamic-sandbox/SKILL.md"
+      ],
       "mode": "ROUTED",
       "next": "6b"
     },
@@ -166,6 +191,11 @@
       "id": "6b",
       "name": "experiment-toy",
       "skill": "skills/support/experiment-execution/SKILL.md",
+      "skills": [
+        "skills/support/experiment-execution/SKILL.md",
+        "skills/meta-skills/dynamic-sandbox/SKILL.md",
+        "skills/meta-skills/dynamic-tooling/SKILL.md"
+      ],
       "mode": "ROUTED",
       "loopback": {
         "id": "L5",
@@ -173,6 +203,20 @@
         "target": "5-or-2",
         "budget": 2
       },
+      "loopback_alt": [
+        {
+          "id": "L6",
+          "on": "TIMEOUT/ERROR",
+          "condition": "experiment_error",
+          "target": "6b",
+          "budget": {
+            "TIMEOUT": 1,
+            "ERROR": 1
+          },
+          "action": "rescale or fix, then re-run the toy experiment",
+          "exhaustion": "BLOCKED"
+        }
+      ],
       "next": "6c",
       "na_on_skip": [],
       "skip_on_route": [
@@ -203,6 +247,11 @@
       "id": "6c",
       "name": "experiment-full",
       "skill": "skills/support/experiment-execution/SKILL.md",
+      "skills": [
+        "skills/support/experiment-execution/SKILL.md",
+        "skills/meta-skills/dynamic-sandbox/SKILL.md",
+        "skills/meta-skills/dynamic-tooling/SKILL.md"
+      ],
       "mode": "ROUTED",
       "background": true,
       "loopback": {
@@ -382,9 +431,33 @@
           "on": "kill_holds",
           "target": "2",
           "budget": 2,
-          "shared": "ba"
+          "shared": "ba",
+          "_role": "REP declaration only. rep.compile_rep reads THIS nested block to emit REP.json fallbacks[14].ba, so it must stay; the engine never reads it. L11 is enforced through the top-level loopback_alt block below, which is the single definition the kernel fires. tests/test_loopback_l11_ba_idea_rebirth.py pins the two equal so they cannot drift."
         }
       },
+      "loopback_alt": [
+        {
+          "id": "L11",
+          "on": "kill_holds",
+          "condition": "kill_argument_holds",
+          "target": "2",
+          "budget": 2,
+          "shared": "ba",
+          "kill_path": true,
+          "action": "BA idea rebirth: regenerate the idea at phase 2 with the falsified idea excluded, charged to the globally shared BA pool",
+          "exhaustion": "BLOCKED + BA_EXHAUSTED"
+        },
+        {
+          "id": "L13",
+          "on": "anti_shrinkage",
+          "condition": "anti_shrinkage",
+          "target": "2",
+          "budget": 1,
+          "kill_path": true,
+          "action": "forced KILL path: produce KILL_ARGUMENT.json, then regenerate the idea at phase 2",
+          "exhaustion": "BLOCKED"
+        }
+      ],
       "next": "15",
       "gates": [
         {
@@ -513,11 +586,19 @@
       ]
     }
   ],
+  "skill_scopes": {
+    "_comment": "Per-co-skill scope rulings. A co-skill named in a phase's `skills` list is loaded by that phase (pointer-load, see bundle.py); when an entry here matches its path, bundle.py recites the ruling verbatim into every phase bundle that declares it, so the boundary travels with the prompt instead of living only in prose. One ruling today: the dep_gate conflict.",
+    "skills/meta-skills/dynamic-tooling/SKILL.md": {
+      "role": "tool-builder",
+      "ruling": "RULING (v1.8.1 — the dep_gate conflict, resolved by scoping the skill, NOT by loosening the gate). kernel/config/dependencies.json + scripts/dep_gate.py restrict what agent-authored code may import to the 47 declared roots; dynamic-tooling exists to fill a capability gap by authoring a module. Those two statements are only compatible if what it authors is WORKSPACE SOURCE and not a new import root. Therefore, inside the pipeline: write the tool under src/ (or experiments/) — the same tree dep_gate and security_scan already scan — and import it as a sibling module (`from my_tool import parse`), which dep_gate admits as a local root and whose own imports the gate still checks. Do NOT register it as an importable package under tools/ and import it as `from tools.my_tool import ...`: `tools` is neither a dependencies.json tier nor one of dep_gate's local-root scan dirs (src/figures/experiments), so the 6b/6c dep_gate boundary FAILs on it — and tools/ sits outside the scan surface entirely, so the tool's own imports would go unchecked and reproducibility would be lost. scripts/dep_gate.py and kernel/config/dependencies.json are deliberately NOT modified by this ruling; the tool lands where the existing gates already look. Registering a session tool in a manifest for discoverability is fine; making it an importable package is what is out of scope."
+    }
+  },
   "invariants": {
     "INV-G1": "PROBLEM_ANCHOR_FREEZE: Q-id hash-locked at phase 0; every boundary kernel re-checks PROBLEM_HASH.txt",
     "three_round_cap": "per failure type; exhaustion = BLOCKED + surface to human",
     "ba_shared_budget": 2,
     "pivot_budget": 2,
-    "kill_checkpoint_default": true
+    "kill_checkpoint_default": true,
+    "loopback_budget_ownership": "Two accounting regimes, and the split is deliberate. (1) PRIVATE: L2/L4/L6/L13 count their own rounds from the event log by loopback id (L6 additionally by failure class TIMEOUT/ERROR) and never touch RUN_BUDGET.pivot_count (owned by L5 PIVOT/KILL) or RUN_BUDGET.ba_rounds_used. L13 carries budget 1 although the contract table lists '—', because the same contract's hard rule 1 forbids a budgetless loop-back and its exhaustion exit is BLOCKED; it is NOT a second BA round. (2) SHARED BA: every block declaring shared=\"ba\" (L7 at 6c, L11 at 14) draws on the ONE globally shared pool accounted in RUN_BUDGET.ba_rounds_used/ba_rounds_max (contract hard rule 4: 'the three BA trigger points L7/L9/L11 share a total budget of <=2 rounds ... not 2 rounds each — preventing three BAs from stacking into 6 idle rounds'). A round spent by one BA trigger point is therefore visible to the others, and exhaustion exits as BA_EXHAUSTED. L9's own nested ba branch (phase 8, FATAL -> BA back to Phase 2) is still declared only and never fired — see the phase-8 node."
   }
 }

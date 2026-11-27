@@ -714,8 +714,8 @@ The skill auto-selects experiment templates based on `evidence_type`:
 ## See Also
 
 - [`../orchestrator/auto-pipeline/SKILL.md`](../../orchestrator/auto-pipeline/SKILL.md) — orchestrator that invokes this skill at Phase 6b/6c
-- [`../meta-skills/dynamic-sandbox/SKILL.md`](../../meta-skills/dynamic-sandbox/SKILL.md) — used for toy experiment code execution
-- [`../meta-skills/dynamic-tooling/SKILL.md`](../../meta-skills/dynamic-tooling/SKILL.md) — used when experiment needs custom tools
+- [`../meta-skills/dynamic-sandbox/SKILL.md`](../../meta-skills/dynamic-sandbox/SKILL.md) — co-skill on 6b/6c (also 6a); used for toy experiment code execution
+- [`../meta-skills/dynamic-tooling/SKILL.md`](../../meta-skills/dynamic-tooling/SKILL.md) — co-skill on 6b/6c; used when experiment needs custom tools — authored tools land under `src/` (or `experiments/`), never `tools/`
 - [`../../shared-references/engineering-grounding-contract.md`](../../shared-references/engineering-grounding-contract.md) — EG axis informs experiment scope
 - [`../../shared-references/domain-adaptive-pipeline.md`](../../shared-references/domain-adaptive-pipeline.md) — evidence_type drives experiment template
 - [`../experiment-ladder/SKILL.md`](../experiment-ladder/SKILL.md) — v1.7: subset→full ladder + 3-state Critic companion (writes S2_LADDER.json, gated at 6c)

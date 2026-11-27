@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,20 @@ def main(argv=None) -> int:
                        help="runs archive root (default: <repo>/runs)")
     p_led.add_argument("--json", action="store_true", help="machine-readable output")
 
+    # Per-round RSI capability gains: the macro selection signal the ledger
+    # module promises (evolve_*.ndjson trails + skill-extensions meta).
+    p_gains = sub.add_parser("evolution-gains",
+                             help="per-round RSI capability gains (build/show)")
+    p_gains.add_argument("what", choices=["build", "show"], nargs="?", default="show")
+    p_gains.add_argument("--workspace", type=Path, required=True,
+                         help="evolution workspace (archive holding "
+                              ".sciforge/skill-extensions)")
+    p_gains.add_argument("--evo-workspace", type=Path, default=None,
+                         help="scratch evo workspace where evolve wrote its "
+                              "trails (default: $SCIFORGE_EVO_WORKSPACE or "
+                              "kernel/config/evolve.json evo_workspace)")
+    p_gains.add_argument("--json", action="store_true", help="machine-readable output")
+
     # v1.7.2: node-level fork (XScientist-ARA adapted): resume from any
     # experiment node instead of cold-starting a run
     p_fk = sub.add_parser("fork", help="seed a new workspace from one experiment node")
@@ -247,11 +262,86 @@ def main(argv=None) -> int:
         if s["unverified_counts"]:
             print(f"  UNVERIFIED (guarantees that did not run): "
                   f"{s['unverified_counts']}")
+        ba = s["blocked_self_approval"]
+        print(f"  blocked self-approval attempts {ba['attempts_total']} "
+              f"across {ba['runs_with_attempts']} of {ba['runs_measured']} "
+              f"measured runs" + (f" by kind {ba['by_kind']}" if ba["by_kind"] else ""))
+        if ba.get("unverifiable_lines"):
+            print(f"  unverifiable approval lines {ba['unverifiable_lines']} "
+                  f"across {ba['runs_with_unverifiable']} runs — chain could "
+                  f"not vouch; NOT counted as blocked attempts")
+        if s.get("run_id_collisions"):
+            print(f"  WARNING: {s['run_id_collisions']} run_id collision(s) — "
+                  f"distinct workspaces share a run_id; all rows kept and marked")
+        if s["gates_by_name"]:
+            print(f"  per-gate ledger ({s['gates_by_name_runs']} runs with event log):")
+            for g, sts in sorted(s["gates_by_name"].items(),
+                                 key=lambda kv: -sum(kv[1].values())):
+                print(f"    {g:<30} {sts}")
+        else:
+            print("  per-gate ledger: NOT MEASURED (no run has a kernel "
+                  "event log — absence is not zero)")
+        hw = s["human_wait"]
+        hw_note = ("" if hw["runs_measured"] else
+                   " — NOT MEASURED (no kernel event log; absence is not zero)")
+        print(f"  human checkpoint wait {hw['seconds_total']}s over "
+              f"{hw['runs_measured']} measured runs "
+              f"(unresolved at run end: {hw['open_spans']}){hw_note}")
         for r in rows:
             pdf = r.get("pdf") or {}
             mark = "PDF" if pdf.get("present") else "—"
             print(f"  {r['run_id']:<22} {r['status']:<10} {mark:<4} "
                   f"phase={r.get('current_phase')}")
+        return 0
+    if a.cmd == "evolution-gains":
+        from . import ledger as led
+        evo_ws = a.evo_workspace
+        if evo_ws is None:
+            evo_ws = os.environ.get("SCIFORGE_EVO_WORKSPACE") or None
+        if evo_ws is None:
+            try:
+                cfg = json.loads((Path(__file__).resolve().parents[2] / "kernel" /
+                                  "config" / "evolve.json").read_text())
+                evo_ws = cfg.get("evo_workspace") or None
+            except (OSError, ValueError):
+                evo_ws = None
+        if a.what == "build":
+            res = led.build_evolution_gains(a.workspace, evo_workspace=evo_ws)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        gains = led.evolution_gains(a.workspace, evo_workspace=evo_ws)
+        if a.json:
+            print(json.dumps(gains, indent=2, ensure_ascii=False))
+            return 0
+        s = gains["summary"]
+        print(f"EVOLUTION_GAINS — {a.workspace}")
+        print(f"  rounds {s['evolution_rounds']} | probe rejections "
+              f"{s['probe_rejections']} | strict improvements "
+              f"{s['strict_improvements']}")
+        if s["dispositions"]:
+            print(f"  dispositions: {s['dispositions']}")
+        for r in gains["rounds"]:
+            d = r.get("delta_vs_prev") or {}
+            delta = f"{d['delta']:+.4f}" if d.get("delta") is not None else "   —   "
+            probe = "ok" if r["probe_ok"] else \
+                    ("REJECT" if r["probe_ok"] is False else "?")
+            print(f"  {r['round']:<20} best={r['best_score']} "
+                  f"held_out={r['held_out_score']} probe={probe} "
+                  f"{r['disposition']} Δ={delta}")
+        if s["unverified_counts"]:
+            print(f"  UNVERIFIED (recorded, not hidden): {s['unverified_counts']}")
+        if gains["unverified"]:
+            print(f"  MISSING: {gains['unverified']}")
+        macro = s.get("production_ledger") or {}
+        if macro:
+            ba = macro["blocked_self_approval"]
+            hw = macro["human_wait"]
+            print(f"  anti-Goodhart: {ba['attempts_total']} blocked self-approval "
+                  f"attempts ({ba['runs_with_attempts']}/{ba['runs_measured']} runs) | "
+                  f"human wait {hw['seconds_total']}s "
+                  f"({hw['runs_measured']} measured, "
+                  f"{hw['open_spans']} unresolved) | "
+                  f"per-gate ledger over {macro['gates_by_name_runs']} runs")
         return 0
     if a.cmd == "memory":
         from . import memory as mem

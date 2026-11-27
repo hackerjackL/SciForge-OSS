@@ -19,6 +19,28 @@ v1.7.4 integrity + performance:
     not tamper-proof: no secret is involved, so a determined agent that
     rewrites the whole file with a recomputed chain is out of this threat
     model (same uid; the same agent could patch this source file).
+
+v1.8.0 integrity levels (the full statement of what each level does and does
+not resist lives in the block just below GENESIS_HASH -- read it before
+touching any of this):
+  - The chain digest is selectable between three levels and ONLY three:
+    `unkeyed` (sha256; the v1.7.4 behaviour; the default), `keyed_workspace`
+    (HMAC-SHA256 under <ws>/.sciforge/EVENT_KEY, mode 0600) and `keyed_env`
+    (HMAC-SHA256 under $SCIFORGE_EVENT_KEY; preferred, because the key never
+    lands on the workspace disk). A keyed event carries `hash_alg` plus a
+    non-secret `key_id`, and both are committed into its digest.
+  - Every run reports the level it is ACTUALLY at: verify_chain() and
+    integrity() return `keyed` / `key_level` / `key_id` / `key_source` /
+    `log_keyed` next to the unchanged v1.7.4 keys. A run with no key material
+    keeps working and reports `keyed: false` -- "unmeasured" must never be
+    dressed up as "protected".
+  - A log's level is fixed by its first chained event and never changes
+    afterwards; re-keying a log that already carries unkeyed links would
+    manufacture exactly the mixed log that verification rejects.
+  - HMAC does not defeat a same-uid attacker who can read the key. It
+    separates "can append to the log" from "knows the key", which is real
+    resistance against a process that cannot read the key. Nothing here is
+    tamper-proof and nothing here may be described as unforgeable.
   - `replay()` is incremental: it keeps the parsed event list and the file
     offset in memory and only reads/parses the newly appended tail. A
     truncated/replaced file invalidates the offset and falls back to a full
@@ -30,6 +52,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -59,28 +82,234 @@ GENESIS_HASH = "0" * 64
 
 # The fields an event's own hash commits to. `hash` is excluded (it is the
 # digest itself); everything else that identifies the event is covered.
+# Deliberately NOT extended by the keyed levels: `event_hash()` must stay
+# byte-identical to what v1.7.4 wrote, or every existing unkeyed log would
+# stop verifying. The keyed extras are added conditionally in
+# `_canonical_core()` instead.
 _HASHED_FIELDS = ("seq", "ts", "phase", "kind", "payload", "prev_hash")
 
 
-def event_hash(ev: dict) -> str:
-    """Canonical digest of an event's committed fields (key order independent)."""
+# ---------------------------------------------------------------------------
+# v1.8.0 -- event-log integrity levels
+# ---------------------------------------------------------------------------
+# Three levels, and only three. There is no fourth, stronger level to graduate
+# to, and no level may be reported as more than it is.
+#
+#   unkeyed          No key material. Digest = sha256 over the committed
+#                    fields (exactly the v1.7.4 computation). Real
+#                    resistance: tamper-EVIDENT only -- anybody can recompute
+#                    the whole chain, so this level must never be described as
+#                    protected. It is the default and it is what a run gets
+#                    when no key is configured.
+#
+#   keyed_workspace  Key = <ws>/.sciforge/EVENT_KEY, created mode 0600.
+#                    Digest = HMAC-SHA256 over the same committed fields.
+#                    Real resistance: a process that can write the log but
+#                    cannot read that file fails every digest it writes.
+#
+#   keyed_env        Key = the SCIFORGE_EVENT_KEY environment variable.
+#                    Same digest. Preferred: the key never lands on the
+#                    workspace disk, so it is not carried along by workspace
+#                    copies, archives or tarballs. Degradation is explicit --
+#                    an unset/blank variable means `unkeyed`, disclosed as
+#                    such, never silently upgraded.
+#
+# WHAT HMAC BUYS, AND WHAT IT DOES NOT BUY.
+#   HMAC cannot defeat a same-uid attacker who can read the key. If the key
+#   material is reachable from the same account, then whoever can rewrite the
+#   log can usually read the key too (and the same agent could patch this
+#   source file, or just read the variable out of /proc). What HMAC actually
+#   buys is the separation of two abilities that used to be one -- "can append
+#   to events.ndjson" versus "knows the key" -- and that separation is real
+#   resistance against a process that cannot read the key: a different uid, or
+#   a permission-restricted agent process, can still rewrite the file but
+#   cannot produce a digest that verifies. Nothing in this module is
+#   tamper-proof; no comment, docstring, report or artifact may call these
+#   levels unforgeable, and none of them claims to have defeated a same-uid
+#   attacker.
+#
+# KEY ROTATION IS NOT SUPPORTED.
+#   The key id is committed into every event's digest, so replacing the key
+#   invalidates the chain from the first event written under the old one:
+#   there is no overlap window, no dual-key verification and no re-signing
+#   path. Rotating therefore means starting a new workspace (or accepting
+#   that the old log becomes unverifiable and is reported as such). Supporting
+#   rotation is a protocol change (a key schedule in every event), not a flag.
+#
+# KEY MATERIAL NEVER APPEARS IN OUTPUT.
+#   Raw key bytes live only inside `_KeyContext`. They are never logged, never
+#   interpolated into an exception message, never written into an artifact and
+#   never returned by verify_chain()/integrity(). The only key derivative that
+#   leaves this module is `key_id`: a truncated HMAC fingerprint whose only job
+#   is to tell "wrong key" apart from "no key". It is one-way and it is not
+#   the key.
+# ---------------------------------------------------------------------------
+
+EVENT_KEY_ENV_VAR = "SCIFORGE_EVENT_KEY"
+EVENT_KEY_FILENAME = "EVENT_KEY"
+EVENT_LEVEL_FILENAME = "EVENT_LEVEL.json"
+HASH_ALG_HMAC = "hmac-sha256"
+
+# Domain-separation label for the key fingerprint. Changing it changes every
+# key_id, which (per the no-rotation note above) invalidates existing logs.
+_KEY_ID_LABEL = b"sciforge-event-log-key-id/v1"
+_KEY_ID_LEN = 16
+
+# Break reasons shared by the fresh scan (_verify_events) and the incremental
+# path (_absorb/_check_link) so both report byte-identical strings. None of
+# them contains key material.
+_REASON_UNSUPPORTED_ALG = "unsupported hash_alg (only hmac-sha256 is defined)"
+_REASON_NO_KEY = ("keyed log but no key material is available to this process; "
+                  "refusing to report an unverifiable log as verified")
+_REASON_KEY_MISMATCH = ("key id mismatch (a different key signed this log; "
+                        "rotation is not supported)")
+_REASON_DOWNGRADE = ("unkeyed log in a workspace pinned to a keyed level "
+                     "(downgrade)")
+_REASON_PINNED_LEGACY = ("chainless legacy log in a workspace pinned to a keyed "
+                         "level (chain fields stripped)")
+_REASON_MIXED_LEVELS = "mixed keyed/unkeyed events in one log"
+_REASON_WIPED = ("pinned keyed workspace has an empty event log (the log was "
+                 "wiped or truncated to nothing)")
+
+
+def key_id_of(key: bytes) -> str:
+    """Non-secret fingerprint of a key (16 hex chars).
+
+    One-way (HMAC under the key itself), so it is safe to put in a break
+    reason, an integrity report or a sidecar file. It exists so that "wrong
+    key" is distinguishable from "no key" without ever disclosing the key.
+    """
+    return hmac.new(key, _KEY_ID_LABEL, hashlib.sha256).hexdigest()[:_KEY_ID_LEN]
+
+
+class _KeyContext:
+    """Resolved key material for one process + one workspace.
+
+    `key` is the only place raw key bytes live in this module. Nothing here is
+    ever stringified into a log line, an exception or an artifact: `key_id` is
+    a fingerprint, not the key.
+    """
+
+    __slots__ = ("level", "source", "key", "key_id")
+
+    def __init__(self, level: str = "unkeyed", source: str | None = None,
+                 key: bytes | None = None):
+        self.level = level
+        self.source = source
+        self.key = key
+        self.key_id = key_id_of(key) if key else None
+
+    @property
+    def keyed(self) -> bool:
+        return self.key is not None
+
+
+def _clean_key_material(raw) -> bytes | None:
+    """Normalise key material to bytes; None when it carries nothing at all.
+
+    Surrounding whitespace is stripped (a trailing newline in EVENT_KEY, or a
+    shell-quoted value, must not become part of the key). A blank value is
+    treated as absent rather than as a weak key, so the run degrades to
+    `unkeyed` and says so.
+    """
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text.encode("utf-8") if text else None
+
+
+def resolve_key(ws: Path | None = None,
+                env: dict | None = None) -> _KeyContext:
+    """Resolve the key material this process holds for one workspace.
+
+    Precedence: the environment variable wins over the workspace file, because
+    `keyed_env` is the preferred level (the key never touches the disk). A
+    variable that is set but blank is treated as unset, and the workspace file
+    is then consulted. When neither yields material the result is the
+    `unkeyed` context, which every caller reports honestly.
+    """
+    env = os.environ if env is None else env
+    raw_env = env.get(EVENT_KEY_ENV_VAR)
+    if raw_env is not None:
+        key = _clean_key_material(raw_env)
+        if key is not None:
+            return _KeyContext("keyed_env", "env", key)
+    if ws is not None:
+        try:
+            key = _clean_key_material(
+                (Path(ws) / ".sciforge" / EVENT_KEY_FILENAME).read_bytes())
+        except OSError:
+            key = None
+        if key is not None:
+            return _KeyContext("keyed_workspace", "workspace_file", key)
+    return _KeyContext()
+
+
+def _event_keyed(ev: dict) -> bool:
+    """True when this event carries a keyed digest."""
+    return ev.get("hash_alg") == HASH_ALG_HMAC
+
+
+def _canonical_core(ev: dict, keyed: bool) -> dict:
+    """The committed fields of one event, key order independent.
+
+    With keyed=True the algorithm and the key fingerprint join the core, so an
+    attacker cannot flip a keyed event to unkeyed (or onto another key)
+    without invalidating the very digest they would have to recompute. With
+    keyed=False the result is byte-identical to the pre-v1.8.0 core, which is
+    what keeps every existing unkeyed log verifiable.
+    """
     core = {k: ev.get(k) for k in _HASHED_FIELDS}
     if core.get("payload") is None:
         core["payload"] = {}
-    blob = json.dumps(core, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    if keyed:
+        core["hash_alg"] = HASH_ALG_HMAC
+        core["key_id"] = ev.get("key_id")
+    return core
+
+
+def _canonical_blob(ev: dict, keyed: bool) -> bytes:
+    return json.dumps(_canonical_core(ev, keyed), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def event_hash(ev: dict) -> str:
+    """Unkeyed digest of an event's committed fields (key order independent).
+
+    This is the `unkeyed`-level digest and its output is byte-identical to
+    what pre-v1.8.0 wrote, so an unkeyed log stays verifiable forever. For a
+    keyed event use `event_digest()`: calling this on one returns the unkeyed
+    digest of the same fields, which is NOT the stored `hash` and verifies
+    nothing.
+    """
+    return hashlib.sha256(_canonical_blob(ev, keyed=False)).hexdigest()
+
+
+def event_digest(ev: dict, key: bytes | None) -> str:
+    """Digest of one event at the level `key` selects (None => unkeyed)."""
+    blob = _canonical_blob(ev, keyed=key is not None)
+    if key is None:
+        return hashlib.sha256(blob).hexdigest()
+    return hmac.new(key, blob, hashlib.sha256).hexdigest()
 
 
 class EventChainError(RuntimeError):
-    """A chained event log failed verification (forgery / tampering)."""
+    """A chained event log failed verification (forgery / tampering).
+
+    Only non-secret fields are interpolated into the message (position, seq,
+    reason). Key material is never part of the integrity dict, so it cannot
+    reach this string; `key_id`, which is, is a one-way fingerprint.
+    """
 
     def __init__(self, integrity: dict):
         self.integrity = integrity or {}
+        at = self.integrity.get("broken_at")
+        where = (f" at index {at} (seq {self.integrity.get('broken_seq')})"
+                 if at is not None else "")
         super().__init__(
-            "event log hash chain broken at index "
-            f"{self.integrity.get('broken_at')} (seq "
-            f"{self.integrity.get('broken_seq')}): "
+            f"event log hash chain broken{where}: "
             f"{self.integrity.get('reason')}")
 
 
@@ -107,23 +336,73 @@ def _parse_event_lines(raw: bytes) -> list[dict]:
     return out
 
 
-def _verify_events(events: list[dict]) -> dict:
+def _verify_events(events: list[dict], ctx: "_KeyContext | None" = None,
+                   pinned: bool = False) -> dict:
     """Validate a parsed event sequence. Pure; used by verify_chain().
 
-    Returns ok/legacy/total/broken_at(0-based index)/broken_seq/reason/head_hash.
+    Returns ok/legacy/total/broken_at(0-based index)/broken_seq/reason/head_hash
+    -- the pre-v1.8.0 contract, unchanged, no key removed -- plus the
+    integrity-level report: keyed/key_level/key_id/key_source/log_keyed.
+
     A log with NO chain fields anywhere is a legitimate legacy log (pre-v1.7.4)
-    and verifies as `legacy: True, ok: True`. Once chain fields appear, every
-    event must carry a valid link — a missing/mismatched link, or a chainless
-    event after a chained one, is a break (first one reported).
+    and verifies as `legacy: True, ok: True`, unless this workspace is pinned
+    to a keyed level, in which case the chain was stripped and that is a break.
+    Once chain fields appear, every event must carry a valid link — a
+    missing/mismatched link, or a chainless event after a chained one, is a
+    break (first one reported).
+
+    v1.8.0: `ctx` is the key material this process holds and `pinned` says
+    whether this workspace's log is pinned to a keyed level (see
+    EventLog._pinned_keyed). The log's level is read off its first chained
+    event and must be honoured: a keyed log with no key here, or under a
+    different key, is NOT reported as ok, and an unkeyed log in a pinned
+    workspace is a downgrade, not a legacy run.
     """
+    ctx = ctx if ctx is not None else _KeyContext()
     out = {"ok": True, "legacy": False, "total": len(events),
            "broken_at": None, "broken_seq": None, "reason": "",
-           "head_hash": GENESIS_HASH}
+           "head_hash": GENESIS_HASH,
+           # ---- v1.8.0 integrity-level report (additive) ----
+           "keyed": False, "key_level": "unkeyed", "key_id": None,
+           "key_source": ctx.source, "log_keyed": False}
     if not events:
+        # Nothing was measured, so nothing may be reported as keyed. The
+        # available material is still disclosed through `key_source`. A pinned
+        # workspace with an empty log is the one exception: the pin is only
+        # written together with a keyed event, so "pin present, log empty"
+        # means the log was wiped -- the cheapest attack there is, and the one
+        # the old (pinless) design could not see at all.
+        if pinned:
+            out.update(ok=False, reason=_REASON_WIPED)
         return out
     if not any(("prev_hash" in e) or ("hash" in e) for e in events):
         out["legacy"] = True
+        if pinned:
+            out.update(ok=False, broken_at=0, broken_seq=_seq_of(events[0]),
+                       reason=_REASON_PINNED_LEGACY)
         return out
+    # The first chained event fixes the log's integrity level for good.
+    first = events[0]
+    log_keyed = _event_keyed(first)
+    # Reported before any early return: "this log IS keyed" and "this process
+    # could not verify it" are two different facts and must not collapse.
+    out["log_keyed"] = log_keyed
+    reject = None
+    if "hash_alg" in first and not log_keyed:
+        reject = _REASON_UNSUPPORTED_ALG
+    elif log_keyed and not ctx.keyed:
+        reject = _REASON_NO_KEY
+    elif log_keyed and first.get("key_id") != ctx.key_id:
+        reject = _REASON_KEY_MISMATCH
+    elif not log_keyed and pinned:
+        reject = _REASON_DOWNGRADE
+    if reject is not None:
+        out.update(ok=False, broken_at=0, broken_seq=_seq_of(first),
+                   reason=reject)
+        return out
+    if log_keyed:
+        out.update(keyed=True, key_level=ctx.level, key_id=ctx.key_id)
+    key = ctx.key if log_keyed else None
     prev = GENESIS_HASH
     for i, ev in enumerate(events):
         if "prev_hash" not in ev or "hash" not in ev:
@@ -134,7 +413,19 @@ def _verify_events(events: list[dict]) -> dict:
             out.update(ok=False, broken_at=i, broken_seq=_seq_of(ev),
                        reason="prev_hash mismatch (event inserted/reordered)")
             return out
-        if event_hash(ev) != ev.get("hash"):
+        if _event_keyed(ev) != log_keyed:
+            out.update(ok=False, broken_at=i, broken_seq=_seq_of(ev),
+                       reason=_REASON_MIXED_LEVELS)
+            return out
+        if "hash_alg" in ev and not log_keyed:
+            out.update(ok=False, broken_at=i, broken_seq=_seq_of(ev),
+                       reason=_REASON_UNSUPPORTED_ALG)
+            return out
+        if log_keyed and ev.get("key_id") != ctx.key_id:
+            out.update(ok=False, broken_at=i, broken_seq=_seq_of(ev),
+                       reason=_REASON_KEY_MISMATCH)
+            return out
+        if event_digest(ev, key) != ev.get("hash"):
             out.update(ok=False, broken_at=i, broken_seq=_seq_of(ev),
                        reason="event hash mismatch (content tampered)")
             return out
@@ -156,6 +447,8 @@ class EventLog:
         self.ws = Path(ws)
         self.path = self.ws / ".sciforge" / "events.ndjson"
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._key = _KeyContext()
+        self._pin_cache = None
         self._parse_count = 0  # test/diagnostics: cumulative, survives resets
         self._reset()
         self._sync()
@@ -174,6 +467,13 @@ class EventLog:
         self._broken_at = None
         self._broken_seq = None
         self._break_reason = ""
+        # v1.8.0: the integrity level of THIS log, fixed by its first chained
+        # event. `_key` is deliberately NOT reset here -- it is resolved from
+        # the process/workspace on every _sync(), and clearing it here would
+        # make a mid-sync reset (file replaced) blind to a keyed log.
+        self._log_keyed = False
+        self._log_key_id = None
+        self._chain_started = False
 
     def _mark_broken(self, idx: int, ev: dict, reason: str) -> None:
         if self._chain_ok:  # report the FIRST break only
@@ -181,6 +481,96 @@ class EventLog:
             self._broken_at = idx
             self._broken_seq = _seq_of(ev)
             self._break_reason = reason
+
+    def _pinned_keyed(self) -> bool:
+        """True when this workspace's event log is pinned to a keyed level.
+
+        The pin is a sidecar (EVENT_LEVEL.json) written once, when the first
+        keyed event lands. It is the only thing that makes a whole-file
+        rewrite DOWN to an unkeyed chain detectable: once the attacker has
+        rewritten every line, the log itself can no longer say "I used to be
+        keyed", so something outside the log has to. It is a speed bump, not a
+        wall -- anyone who can delete files under .sciforge/ can delete the
+        pin -- and it is documented as exactly that, not as a proof.
+        """
+        path = self.path.parent / EVENT_LEVEL_FILENAME
+        try:
+            st = path.stat()
+        except OSError:
+            self._pin_cache = None
+            return False
+        ident = (st.st_mtime_ns, st.st_size)
+        if self._pin_cache is not None and self._pin_cache[0] == ident:
+            return self._pin_cache[1]
+        pinned = False
+        try:
+            doc = json.loads(path.read_text())
+        except (OSError, ValueError, UnicodeDecodeError):
+            doc = None
+        if isinstance(doc, dict):
+            pinned = str(doc.get("level") or "").startswith("keyed")
+        self._pin_cache = (ident, pinned)
+        return pinned
+
+    def _write_pin(self) -> None:
+        """Pin this workspace's event log to a keyed level (see _pinned_keyed).
+
+        Written once, atomically, while holding the write lock. Only the level
+        and the non-secret key id go in -- never key material.
+        """
+        path = self.path.parent / EVENT_LEVEL_FILENAME
+        doc = {"level": self._key.level, "key_id": self._key.key_id,
+               "pinned_at": time.time(), "writer": "sciforge.state v1.8.0",
+               "note": "this workspace's event log is keyed; an unkeyed or "
+                       "chainless log here is a downgrade, not a legacy run"}
+        tmp = path.parent / f"{path.name}.{os.getpid()}.tmp"
+        try:
+            tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+    def _level_reject(self, idx: int, ev: dict) -> str | None:
+        """Why the first chained event's integrity level is unacceptable."""
+        if "hash_alg" in ev and not _event_keyed(ev):
+            return _REASON_UNSUPPORTED_ALG
+        if self._log_keyed:
+            if not self._key.keyed:
+                return _REASON_NO_KEY
+            if ev.get("key_id") != self._key.key_id:
+                return _REASON_KEY_MISMATCH
+            return None
+        if self._pinned_keyed():
+            return _REASON_DOWNGRADE
+        return None
+
+    def _check_link(self, idx: int, ev: dict) -> None:
+        """Verify one chained event against the running head (level aware)."""
+        if "prev_hash" not in ev or "hash" not in ev:
+            self._mark_broken(idx, ev,
+                              "chain fields missing (mixed or forged event)")
+            return
+        if ev.get("prev_hash") != self._head_hash:
+            self._mark_broken(idx, ev,
+                              "prev_hash mismatch (event inserted/reordered)")
+            return
+        if _event_keyed(ev) != self._log_keyed:
+            self._mark_broken(idx, ev, _REASON_MIXED_LEVELS)
+            return
+        if "hash_alg" in ev and not self._log_keyed:
+            self._mark_broken(idx, ev, _REASON_UNSUPPORTED_ALG)
+            return
+        if self._log_keyed and ev.get("key_id") != self._key.key_id:
+            self._mark_broken(idx, ev, _REASON_KEY_MISMATCH)
+            return
+        key = self._key.key if self._log_keyed else None
+        if event_digest(ev, key) != ev.get("hash"):
+            self._mark_broken(idx, ev,
+                              "event hash mismatch (content tampered)")
 
     def _absorb(self, ev: dict) -> None:
         """Append one parsed event to the cache and extend the chain state."""
@@ -194,21 +584,25 @@ class EventLog:
         if idx == 0 and not chained:
             self._legacy = True
             self._head_hash = GENESIS_HASH
+            if self._pinned_keyed():
+                # A chainless log in a pinned workspace means the chain fields
+                # were stripped, not that this is a pre-v1.7.4 run.
+                self._mark_broken(idx, ev, _REASON_PINNED_LEGACY)
             return
         if self._legacy:
             if chained:
                 self._mark_broken(idx, ev,
                                   "chained event appended to a legacy log")
             return
-        if "prev_hash" not in ev or "hash" not in ev:
-            self._mark_broken(idx, ev,
-                              "chain fields missing (mixed or forged event)")
-        elif ev.get("prev_hash") != self._head_hash:
-            self._mark_broken(idx, ev,
-                              "prev_hash mismatch (event inserted/reordered)")
-        elif event_hash(ev) != ev.get("hash"):
-            self._mark_broken(idx, ev,
-                              "event hash mismatch (content tampered)")
+        if idx == 0:
+            # First chained event: it fixes this log's integrity level.
+            self._log_keyed = _event_keyed(ev)
+            self._log_key_id = ev.get("key_id") if self._log_keyed else None
+            reject = self._level_reject(idx, ev)
+            if reject is not None:
+                self._mark_broken(idx, ev, reject)
+        self._chain_started = True
+        self._check_link(idx, ev)
         if isinstance(ev.get("hash"), str):
             # Follow the stored link even after a break: subsequent events are
             # judged against what is on disk, not against our expectation.
@@ -241,6 +635,10 @@ class EventLog:
 
     def _sync(self) -> list[dict]:
         """Read and absorb only the file tail appended since the last call."""
+        # Resolved here (not cached across calls) so that a key that appears,
+        # disappears or is corrected mid-process is honoured immediately, and
+        # so a mid-sync _reset() can never leave us blind to a keyed log.
+        self._key = resolve_key(self.ws)
         if not self.path.exists():
             if self._events or self._offset or self._file_id is not None:
                 self._reset()
@@ -351,14 +749,50 @@ class EventLog:
                 finally:
                     os.close(fd)
 
+    def _emit_keyed(self) -> bool:
+        """Digest the event we are about to write with the key, or not.
+
+        The level is decided by the FIRST chained event and never changes:
+        keying a log that already carries unkeyed links would manufacture
+        exactly the mixed log that verification rejects, and silently
+        re-keying an existing unkeyed run would strand every reader that has
+        no key. A legacy (chainless) log also stays chainless -- that is the
+        documented pre-v1.7.4 compatibility path, and it must not gain a
+        keyed suffix. So: key while the log has no chain yet (we are starting
+        it) or while the chain it already has is keyed; never otherwise.
+        """
+        if self._legacy or not self._key.keyed:
+            return False
+        return self._log_keyed or not self._chain_started
+
     def _emit_locked(self, phase: str, kind: str, payload: dict | None) -> dict:
         self._sync()  # another instance may have appended since our last look
+        if self._log_keyed and not (self._key.keyed
+                                    and self._key.key_id == self._log_key_id):
+            # Refuse to extend a ledger we cannot verify. Appending anyway
+            # would either mix levels into the chain or, worse, add links
+            # signed by a key nobody checking this log holds -- lengthening an
+            # already-unverifiable log instead of stopping. The reason names
+            # the key problem without disclosing any key material.
+            raise EventChainError({
+                "broken_at": None, "broken_seq": None,
+                "reason": ("refusing to append to a keyed event log this "
+                           "process cannot verify ("
+                           + (_REASON_NO_KEY if not self._key.keyed
+                              else _REASON_KEY_MISMATCH) + ")")})
         self._seq += 1
         ev = {"seq": self._seq, "ts": time.time(), "phase": phase, "kind": kind,
               "payload": payload or {}}
+        key = self._key.key if self._emit_keyed() else None
+        starting_keyed = key is not None and not self._chain_started
         if not self._legacy:
             ev["prev_hash"] = self._head_hash
-            ev["hash"] = event_hash(ev)
+            if key is not None:
+                ev["hash_alg"] = HASH_ALG_HMAC
+                ev["key_id"] = self._key.key_id
+                ev["hash"] = event_digest(ev, key)
+            else:
+                ev["hash"] = event_hash(ev)
         # A crashed writer may have left an unterminated fragment; terminate it
         # so this event starts on its own (invalid) line instead of being
         # concatenated into it. The fragment is skipped by replay either way.
@@ -374,6 +808,11 @@ class EventLog:
         line = sep + json.dumps(ev, ensure_ascii=False) + "\n"
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(line)
+        if starting_keyed:
+            # Pin the level only after the keyed event is durably on disk, so
+            # a pin can never exist for a log that has no keyed link, and only
+            # once per log (the level is immutable, so re-pinning is noise).
+            self._write_pin()
         try:
             self._offset = self.path.stat().st_size
         except OSError:
@@ -389,17 +828,58 @@ class EventLog:
         chained log that failed verification.
         """
         self._sync()
-        if strict and not self._chain_ok:
+        ok, _reason = self._chain_verdict()
+        if strict and not ok:
             raise EventChainError(self.integrity())
         return list(self._events)
+
+    def _level_report(self, log_keyed: bool, log_key_id, ok: bool, legacy: bool,
+                      total: int, broken_at, broken_seq, reason: str,
+                      head_hash: str) -> dict:
+        """Build an integrity report: the v1.7.4 keys plus the v1.8.0 level.
+
+        `keyed` describes the LEVEL the log sits at and the key this process
+        holds for it -- it says nothing about whether the chain verified. Read
+        `ok` for the verdict: a keyed log under the right key that was then
+        edited reports `keyed: true, ok: false`, which is exactly the
+        distinction an operator needs ("this was a protected log and it was
+        broken into"). Everything else (no key here, wrong key here, log not
+        keyed) reports `keyed: false`, and `log_keyed` / `key_source` say
+        which of those it was -- so "unmeasured" and "measured, then failed"
+        never collapse into one another.
+        """
+        keyed = bool(log_keyed and self._key.keyed
+                     and log_key_id == self._key.key_id)
+        return {"ok": ok, "legacy": legacy, "total": total,
+                "broken_at": broken_at, "broken_seq": broken_seq,
+                "reason": reason, "head_hash": head_hash,
+                # ---- v1.8.0 integrity-level report (additive) ----
+                "keyed": keyed,
+                "key_level": self._key.level if keyed else "unkeyed",
+                "key_id": self._key.key_id if keyed else None,
+                "key_source": self._key.source,
+                "log_keyed": bool(log_keyed)}
+
+    def _chain_verdict(self) -> tuple[bool, str]:
+        """(ok, reason) for the cached state, including the level rules.
+
+        The incremental cache cannot see an empty log through `_absorb` (there
+        is nothing to absorb), so the pinned-wipe rule is applied here and in
+        `_verify_events` -- the two must never disagree about the same file.
+        """
+        if not self._events and self._pinned_keyed():
+            return False, _REASON_WIPED
+        return self._chain_ok, self._break_reason
 
     def integrity(self) -> dict:
         """Cached chain state (updated by the incremental sync)."""
         self._sync()
-        return {"ok": self._chain_ok, "legacy": self._legacy,
-                "total": len(self._events), "broken_at": self._broken_at,
-                "broken_seq": self._broken_seq, "reason": self._break_reason,
-                "head_hash": self._head_hash}
+        ok, reason = self._chain_verdict()
+        return self._level_report(self._log_keyed, self._log_key_id,
+                                  ok, self._legacy,
+                                  len(self._events), self._broken_at,
+                                  self._broken_seq, reason,
+                                  self._head_hash)
 
     def verify_chain(self) -> dict:
         """Authoritative fresh scan of the file on disk (not the cache)."""
@@ -407,7 +887,10 @@ class EventLog:
             raw = self.path.read_bytes()
         except OSError:
             raw = b""
-        return _verify_events(_parse_event_lines(raw))
+        # The key is re-resolved per call: the level a run reports must be the
+        # level it is at right now, not the one captured at construction.
+        return _verify_events(_parse_event_lines(raw), resolve_key(self.ws),
+                              self._pinned_keyed())
 
 
 class RunState:
@@ -876,6 +1359,16 @@ def recover(log: EventLog, rs: RunState, ws: Path) -> str:
     trusted: the run is marked paused_blocked with
     reason_code=event_log_integrity_broken and "integrity_broken" is returned.
     Legacy chainless logs (pre-v1.7.4) verify as `legacy` and proceed.
+
+    v1.8.0: the same fail-closed path now also covers the integrity level, so
+    three more conditions land here instead of being waved through -- a keyed
+    log this process cannot verify (no key material, or a different key), an
+    unkeyed log in a workspace pinned to a keyed level (a downgrade rewrite),
+    and a chainless log in such a workspace. The reason_code stays
+    event_log_integrity_broken in every case; only the `reason` string
+    distinguishes them, and it never carries key material. Note what this does
+    NOT do: it does not make the log unforgeable against a same-uid attacker
+    who can read the key -- see the integrity-level block near GENESIS_HASH.
     """
     ws = Path(ws)
     if not rs.data:

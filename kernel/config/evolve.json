@@ -1,12 +1,6 @@
 {
   "gate_checks": [
     {
-      "id": "golden",
-      "cmd": "PYTHONPATH=kernel ${SCIFORGE_PY:-python3} -m sciforge.golden",
-      "timeout": 300,
-      "hard": ["golden"]
-    },
-    {
       "id": "ci_scratch",
       "cmd": "${SCIFORGE_PY:-python3} scripts/ci_check.py --repo-root .",
       "timeout": 1800,
@@ -26,5 +20,5 @@
     }
   ],
   "evo_workspace": "/tmp/sciforge-evo",
-  "comment": "Evolution gates run inside the scratch checkout, so they measure the PATCHED tree. Hard gates zero out candidates that break CI/schemas. $SCIFORGE_PY lets the kernel pass its own venv python into subprocesses."
+  "comment": "Evolution gates run inside the scratch checkout, so they measure the PATCHED tree. Hard gates zero out candidates that break CI/schemas. $SCIFORGE_PY lets the kernel pass its own venv python into subprocesses. The golden battery is NOT configured here: evolve_cli._golden_checks builds the S12 three-shard golden checks (golden:core untagged; golden:rollout/golden:gate tagged shard=search; one golden:test:<id> per test-shard problem, tagged shard=test) from kernel/sciforge/golden.py's GOLDEN set, so the held-out shard is scored only at the end of a run."
 }

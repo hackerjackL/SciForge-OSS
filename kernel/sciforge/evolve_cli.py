@@ -4,7 +4,11 @@ Pipeline per evolution round:
  1. collect completed/blocked run archives -> audit signals
  2. deterministic proposals + optional provider-generated proposals
  3. build Domain: GateDomain(ci/tests/golden verdict completeness) x JudgeDomain
-    with frozen rubric; three-shard golden split (test held out)
+    with frozen rubric; the golden battery is sharded 40/40/20 — the search
+    scores rollout+gate only (golden:core/rollout/gate checks), the test shard
+    (golden:test:<id>) is scored once at the end, and the reported improvement
+    number comes from those unseen problems (heldout_viability refuses to
+    report when the test shard has < MIN_HELDOUT_ITEMS problems)
  4. EvolutionRun (puct | openevolve) search under budget — mutated by the
     provider-backed ideation mutator when a key/gateway exists, else by the demo
     template WITH an explicit `demo_template:<reason>` disclosure
@@ -24,7 +28,9 @@ import time
 from pathlib import Path
 
 from .evolve import (EvolutionRun, GateDomain, HybridDomain, JudgeDomain, Patch,
-                     apply_patch, editable, op_error, split_shards, validate_patch)
+                     apply_patch, heldout_viability, op_error,
+                     split_shards, validate_patch)
+from .golden import GOLDEN
 from .propose import audit_run, proposals_from_signals
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -355,10 +361,20 @@ class LLMMutator:
         return self._fallback(parent, inspire, "parse_failure")
 
 
-def _default_providers():
-    """Indirection so tests can stub provider construction without keys."""
+def _default_providers(workspace=None):
+    """Indirection so tests can stub provider construction without keys.
+
+    `workspace` (optional) is forwarded to Providers: when set, every call's
+    usage is durably appended to <workspace>/.sciforge/USAGE_LOG.jsonl
+    (providers.append_usage — fsync'd JSONL, same convention as gates.py /
+    pipeline.py / s2_integrity_gate.py). The evolution search MUST pass its
+    RUN workspace: its scoring happens inside a disposable scratch git clone,
+    and usage written there would die with the clone while the "per-call usage
+    is durable" contract outlives it. Omitting the argument keeps the old
+    in-memory-only behavior (and the zero-arg call contract tests stub).
+    """
     from .providers import Providers
-    return Providers()
+    return Providers(workspace=workspace)
 
 
 def build_mutator(*, providers=None, repo_root: Path | None = None,
@@ -390,9 +406,20 @@ def build_mutator(*, providers=None, repo_root: Path | None = None,
     return m, m.info()
 
 
-def _golden_checks(root: Path | None = None, fast: bool = False) -> list[dict]:
+def _golden_checks(root: Path | None = None, fast: bool = False,
+                   shard_golden: bool = True) -> list[dict]:
     """fast=True: only the quick gate subsets (demo/iteration); full = + ci_check.
-    `submit` ALWAYS runs the full ci_check post-merge regardless of this flag."""
+    `submit` ALWAYS runs the full ci_check post-merge regardless of this flag.
+
+    shard_golden=True (default) replaces the monolithic `golden` battery with
+    the S12 three-shard checks built from golden.py's GOLDEN set:
+      golden:core        battery-level invariants (untagged: search + full)
+      golden:rollout     search-tagged problems
+      golden:gate        search-tagged problems
+      golden:test:<id>   held-out-tagged, one check per test-shard problem
+    Any cfg check whose id starts with "golden" is skipped in that mode; the
+    held-out checks are non-hard (a measurement, not a search-time veto).
+    """
     cfg = _load_config()
     root = root or REPO_ROOT
     py = sys.executable  # the venv running the kernel — scratch gates must not use system python
@@ -400,8 +427,27 @@ def _golden_checks(root: Path | None = None, fast: bool = False) -> list[dict]:
     for c in cfg.get("gate_checks", []):
         if fast and c.get("id") == "ci_scratch":
             continue
-        cmd = c.get("cmd", "").replace("${SCIFORGE_PY:-python3}", py)
-        checks.append({**c, "cmd": cmd})
+        if shard_golden and str(c.get("id", "")).startswith("golden"):
+            continue  # replaced by the sharded checks below
+        checks.append({**c, "cmd": c.get("cmd", "").replace("${SCIFORGE_PY:-python3}", py)})
+    if shard_golden:
+        shards = split_shards(GOLDEN)
+        base = f"PYTHONPATH=kernel {py} -m sciforge.golden"
+        checks.append({"id": "golden:core", "cmd": f"{base} --core",
+                       "timeout": 300, "hard": ["golden:core"]})
+        for name in ("rollout", "gate"):
+            if shards[name]:
+                checks.append({"id": f"golden:{name}", "shard": "search",
+                               "cmd": f"{base} --shard {name}", "timeout": 300,
+                               "hard": [f"golden:{name}"]})
+        for g in shards["test"]:
+            checks.append({"id": f"golden:test:{g['id']}", "shard": "test",
+                           "cmd": f"{base} --case {g['id']}", "timeout": 120})
+    elif not any(str(c.get("id", "")).startswith("golden") for c in checks):
+        # legacy fallback: the monolithic battery (no shard separation)
+        checks.append({"id": "golden",
+                       "cmd": f"PYTHONPATH=kernel {py} -m sciforge.golden",
+                       "timeout": 300, "hard": ["golden"]})
     if not fast:
         checks.append({"id": "ci_check",
                        "cmd": f"{py} {root / 'scripts' / 'ci_check.py'} --repo-root {root}",
@@ -432,17 +478,21 @@ def run_evolve_cli(a) -> int:
                           "hint": "pass --proposes <patches.json> (from audit) or complete runs first"},
                          indent=2))
         return 1
-    # 3. domain + shards — evolution runs on a SCRATCH checkout clone, never the
+    # 3. domain + scratch checkout — evolution runs on a SCRATCH checkout clone, never the
     # live repo (S16 hard line); gates also run inside it so they measure the PATCHED tree.
     evo_ws = _evo_workspace(cfg)
     evo_ws.mkdir(parents=True, exist_ok=True)
     scratch = evo_ws / f"checkout_{int(time.time())}"
     subprocess.run(["git", "clone", "-q", str(REPO_ROOT), str(scratch)], timeout=300, check=True)
     gate = GateDomain(_golden_checks(scratch, fast=getattr(a, "fast", False)))
-    # One provider instance shared by judge + mutator (same credentials, same ledger).
+    # One provider instance shared by judge + mutator (same credentials, same
+    # ledger). workspace=ws (the RUN workspace, not the scratch clone below):
+    # the search's per-call usage must survive the disposable checkout —
+    # <ws>/.sciforge/USAGE_LOG.jsonl, the same durable convention the pipeline
+    # and the gates use.
     providers = None
     try:
-        providers = _default_providers()
+        providers = _default_providers(workspace=ws)
     except Exception:
         providers = None
     judge = None
@@ -453,14 +503,20 @@ def run_evolve_cli(a) -> int:
             judge = None
     domain = HybridDomain(gate, judge) if judge else gate
     seed = Patch({"ops": props[0]["ops"] if "ops" in props[0] else [props[0]]})
-    # shard_check: candidate may only touch editable paths (structural guard;
+    # candidate_guard: candidate may only touch editable paths (structural guard;
     # EvolutionRun._mutate applies the same guard to every mutation as well).
-    def shard_check(patch: Patch) -> bool:
+    def candidate_guard(patch: Patch) -> bool:
         return not validate_patch(patch)
     mutator, mutator_info = build_mutator(providers=providers, repo_root=scratch,
                                           signals=sigs)
+    # S12: the golden problems are split 40/40/20; the search never scores the
+    # test shard (golden:test:<id> checks are held-out-tagged), and the run
+    # reports the held-out number only when the shard is big enough.
+    viability = heldout_viability(GOLDEN)
     er = EvolutionRun(scratch, domain, mutator, algorithm=a.algorithm,
-                      budget=a.budget, seed_patch=seed, shard_check=shard_check)
+                      budget=a.budget, seed_patch=seed, candidate_guard=candidate_guard,
+                      heldout=viability)
+    er.note("heldout_viability", **viability)
     er.note("mutator_selected", **mutator_info)
     # rewire apply to scratch
     from . import evolve as evolve_mod
@@ -550,8 +606,20 @@ def submit_patch(a) -> int:
         print(json.dumps({"status": "rejected", "reason": "invalid_patch",
                           "detail": bad}, indent=2, ensure_ascii=False))
         return 1
+    # held_out is a verdict object: reported {"reported": True, "score",
+    # "baseline_score", "improvement", ...} or a refusal with a reason. A bare
+    # number here would launder a same-battery re-score into a "held-out"
+    # claim in the permanent merge message — print what actually happened.
+    ho = meta.get("held_out")
+    if isinstance(ho, dict) and ho.get("reported"):
+        ho_txt = (f"improvement:{ho.get('improvement'):+.2f}"
+                  f"(n={ho.get('test_shard_size')})")
+    elif isinstance(ho, dict) and not ho.get("reported", True):
+        ho_txt = f"not_reported:{ho.get('reason')}"
+    else:
+        ho_txt = ho
     msg = (f"evolve({a.run_id}): merge skill patch score={meta['score']:.2f} "
-           f"held_out={meta.get('held_out')}")
+           f"held_out={ho_txt}")
     direct = bool(getattr(a, "direct", False)) or os.environ.get("SCIFORGE_EVOLVE_DIRECT") == "1"
     if direct:
         return _submit_direct(ext, meta, patch, msg)

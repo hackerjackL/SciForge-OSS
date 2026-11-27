@@ -12,7 +12,9 @@ breaks the old gates).
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -21,6 +23,120 @@ from pathlib import Path
 from .state import EventLog, RunState, open_checkpoint_requests
 
 _CK_LINE = re.compile(r"checkpoint=(\S+)")
+
+# Blocked self-approval attempts — the anti-Goodhart counter for the
+# anti-forgery machinery below. The machinery detects and REFUSES forged
+# approvals; without a counter, "how many forgery attempts were stopped"
+# was unanswerable (the system could block, but not attest). One JSON object
+# per detected attempt in .sciforge/approvals/, append + fsync.
+BLOCKED_ATTEMPTS_NAME = "BLOCKED_ATTEMPTS.jsonl"
+
+# Attempt classes. The counter must never launder one class as another, or
+# the "N self-approval attempts were blocked" attestation becomes false:
+#   FORGERY_KINDS     — attested attacks the machinery detected and refused
+#                       (including a tampered event log itself);
+#   UNVERIFIABLE_KINDS — evidence the event chain could not vouch for, so a
+#                       line is judged NEITHER a forgery NOR a legitimate
+#                       delegation. Counting these as blocked forgeries would
+#                       make the headline number depend on whether anyone
+#                       happened to read the approval log, and would blame the
+#                       kernel's own human_skip lines for a broken chain.
+FORGERY_KINDS = ("unbacked_decision", "unbacked_human_skip",
+                 "unbacked_test_mode_bypass", "epoch_mismatch",
+                 "approve_without_open_request", "event_chain_broken")
+UNVERIFIABLE_KINDS = ("chain_unverifiable",)
+
+
+def blocked_attempts_path(ws: Path) -> Path:
+    return Path(ws) / ".sciforge" / "approvals" / BLOCKED_ATTEMPTS_NAME
+
+
+def _line_digest(line: str) -> str:
+    """Stable identity of a refused log line: two DIFFERENT forged lines count
+    as two attempts, while the same line re-read (the log is read on every
+    access) counts once."""
+    return hashlib.sha256(line.strip().encode()).hexdigest()[:16]
+
+
+def record_blocked_attempt(ws: Path, *, kind: str, checkpoint: str = "",
+                           detail: str = "") -> None:
+    """Append one detected-and-refused self-approval attempt.
+
+    Idempotent by content hash: `_filter_verified_log` runs on every approval
+    -log read, so the same forged line must not be counted twice. A disk
+    failure is swallowed — counting must never be able to break an approval
+    decision — which is exactly why callers only record UNAMBIGUOUS refusals
+    (a swallowed write would silently under-count anything fuzzier).
+    """
+    try:
+        row = {"ts": time.time(), "kind": str(kind),
+               "checkpoint": str(checkpoint or ""), "detail": str(detail or "")[:400]}
+        row["attempt_id"] = hashlib.sha256(
+            f"{row['kind']}|{row['checkpoint']}|{row['detail']}".encode()).hexdigest()[:16]
+        p = blocked_attempts_path(ws)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.is_file():
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if f'"{row["attempt_id"]}"' in line:
+                        return  # already counted: repeated read of one forgery
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        return
+
+
+def blocked_attempts(ws: Path) -> dict:
+    """Blocked self-approval attempts for one workspace, split by class.
+
+    Honest absence (the repo's core discipline — the same lesson that killed
+    the in-memory usage_log): a workspace the kernel never ran approvals in
+    (no .sciforge/approvals/ directory) is NOT MEASURED, which is a different
+    fact from a kernel run with zero attempts. Only the first may be read as
+    "unknown"; the second is a measured zero. Never conflate them.
+
+    The class split is the point of this function:
+      - `blocked`: attested forgeries detected and refused (FORGERY_KINDS);
+      - `unverifiable`: lines the event chain could not vouch for, so they
+        are recorded as unjudgeable rather than as blocked forgeries;
+      - `by_kind`: the full breakdown — nothing folded away;
+      - `attempts`: the raw rows for forensics.
+    """
+    d = Path(ws) / ".sciforge" / "approvals"
+    if not d.is_dir():
+        return {"present": False, "reason": "no_approvals_dir",
+                "blocked": 0, "unverifiable": 0, "total_rows": 0,
+                "by_kind": {}, "attempts": []}
+    attempts: list[dict] = []
+    p = blocked_attempts_path(ws)
+    if p.is_file():
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict):
+                        attempts.append(row)
+        except OSError:
+            pass
+    by_kind: dict[str, int] = {}
+    for a in attempts:
+        k = str(a.get("kind") or "?")
+        by_kind[k] = by_kind.get(k, 0) + 1
+    forgeries = sum(1 for a in attempts
+                    if str(a.get("kind")) in FORGERY_KINDS)
+    unverifiable = sum(1 for a in attempts
+                       if str(a.get("kind")) in UNVERIFIABLE_KINDS)
+    return {"present": True, "blocked": forgeries, "unverifiable": unverifiable,
+            "total_rows": len(attempts), "by_kind": by_kind,
+            "attempts": attempts}
 
 
 def _verified_marks(ws: Path) -> tuple[dict[str, str | None], set[tuple[str, str]]]:
@@ -37,7 +153,14 @@ def _verified_marks(ws: Path) -> tuple[dict[str, str | None], set[tuple[str, str
     skipped: set[tuple[str, str]] = set()
     try:
         log = EventLog(ws)
-        if not log.verify_chain().get("ok", True):
+        chain = log.verify_chain()
+        if not chain.get("ok", True):
+            # fail-closed AND counted: a tampered event log is itself an
+            # attack on the approval channel (the forged-clear class), so the
+            # refusal is a blocked self-approval attempt, not just a silent
+            # distrust. Idempotent by broken_seq: one tamper, one row.
+            record_blocked_attempt(ws, kind="event_chain_broken",
+                                   detail=f"broken_seq={chain.get('broken_seq')}")
             return cleared, skipped
         events = log.replay()
     except Exception:
@@ -55,11 +178,37 @@ def _verified_marks(ws: Path) -> tuple[dict[str, str | None], set[tuple[str, str
     return cleared, skipped
 
 
+def _chain_trust(ws: Path) -> bool:
+    """Can this workspace's event log vouch for approval evidence right now?
+
+    True for a valid chain AND for a legacy chainless log (the v1.7.4
+    behaviour — verifiable by definition); False when the chain is broken or
+    the verdict cannot be obtained. Fail-closed by design: an untrusted log
+    must be read as proof of NEITHER forgery NOR legitimacy, so callers record
+    "unverifiable" instead of guessing. The trust DECISION stays exactly where
+    it was (unverifiable lines are still dropped); only the ACCOUNTING changes.
+    """
+    try:
+        return bool(EventLog(ws).verify_chain().get("ok", False))
+    except Exception:
+        return False
+
+
 def _filter_verified_log(ws: Path, raw: str) -> str:
     """Drop approval-log lines that have no backing event. A hand-written
     'checkpoint=X decision=APPROVE' (or human_skip=True) line in
-    APPROVAL_LOG.txt must never be able to clear a human checkpoint."""
+    APPROVAL_LOG.txt must never be able to clear a human checkpoint.
+
+    Accounting follows the evidence's trust, not just its content: when the
+    chain is verifiable, a dropped line is an attested forgery
+    (`unbacked_*`); when the chain is NOT verifiable, the same line is
+    recorded as `chain_unverifiable` — because the kernel's own legitimate
+    human_skip lines are indistinguishable from forged ones once the ledger
+    that would vouch for them cannot be read, and counting them as blocked
+    forgeries would make the attestation false (and read-order dependent).
+    """
     cleared, skipped = _verified_marks(ws)
+    trusted = _chain_trust(ws)
     kept: list[str] = []
     for line in raw.splitlines():
         m = _CK_LINE.search(line)
@@ -72,14 +221,27 @@ def _filter_verified_log(ws: Path, raw: str) -> str:
             mark = cleared.get(ck, "\x00")  # \x00 = never cleared
             if mark == dec or (mark is None and dec == "APPROVE"):
                 kept.append(line)
+                continue
+            # refused: a decision line the event ledger does not back
+            record_blocked_attempt(
+                ws, kind="unbacked_decision" if trusted else "chain_unverifiable",
+                checkpoint=ck, detail=_line_digest(line))
             continue
         if "human_skip=True" in line:
             if (ck, "human_skip") in skipped:
                 kept.append(line)
+                continue
+            record_blocked_attempt(
+                ws, kind="unbacked_human_skip" if trusted else "chain_unverifiable",
+                checkpoint=ck, detail=_line_digest(line))
             continue
         if "test_mode_bypass=True" in line:
             if (ck, "test_mode_bypass") in skipped:
                 kept.append(line)
+                continue
+            record_blocked_attempt(
+                ws, kind="unbacked_test_mode_bypass" if trusted
+                else "chain_unverifiable", checkpoint=ck, detail=_line_digest(line))
             continue
         kept.append(line)
     return "\n".join(kept) + ("\n" if kept else "")
@@ -197,6 +359,11 @@ class Approvals:
         # The decision must answer a kernel-issued, still-open request epoch.
         open_req = open_checkpoint_requests(self.ws).get(checkpoint)
         if open_req is None:
+            # an approval for a checkpoint the kernel never requested (or one
+            # already decided): a self-approval attempt, refused and counted
+            record_blocked_attempt(self.ws, kind="approve_without_open_request",
+                                   checkpoint=checkpoint,
+                                   detail="no kernel-issued request epoch is open")
             raise KeyError(f"no PENDING approval for checkpoint '{checkpoint}'")
         req_pl = open_req.get("payload") or {}
         req_nonce = req_pl.get("nonce")
@@ -204,6 +371,12 @@ class Approvals:
                                        req_phase=req_pl.get("phase"))
         if rec is not None:
             if req_nonce and rec.get("nonce") != req_nonce:
+                # a PENDING file from a stale/forged epoch answering a live
+                # request: refused, and the refusal is counted
+                record_blocked_attempt(self.ws, kind="epoch_mismatch",
+                                       checkpoint=checkpoint,
+                                       detail=f"file={rec.get('nonce')} "
+                                              f"request={req_nonce}")
                 raise PermissionError(
                     f"approval record for '{checkpoint}' does not match the "
                     "kernel-issued request epoch (forged/tampered PENDING file)")
@@ -314,20 +487,18 @@ def init_budget(ws: Path, run_id: str, effort: str, limits: dict) -> dict:
     return data
 
 
-def external_wait_seconds(ws: Path, now: float | None = None) -> float:
-    """Dual-timer accounting (C-5 / v1.6): time spent waiting OUTSIDE the
-    pipeline's own compute must not consume the run's wall-clock budget. Two
-    wait classes, both derived from events.ndjson so a mid-wait crash can't
-    leak an open timer (the interval is reconstructed from the log, not from
-    mutable state):
+def _wait_spans(ws: Path, now: float | None = None) -> list[tuple[float, float, str, bool]]:
+    """External-wait intervals as (start, end, key, still_open).
 
-      - human approval: checkpoint_requested -> checkpoint_cleared (by name)
-      - host-agent execution: host_dispatched -> host_result|host_timeout (by phase)
-
-    An open interval counts up to `now` (still legitimately waiting). Overlaps
-    are merged (nested begins don't double-count)."""
+    Keys: `ck:<checkpoint>` = a human decision; `h:<phase>` = host-agent
+    execution. Reconstructed from events.ndjson, never from mutable state, so
+    a mid-wait crash cannot leak an open timer; an open interval counts up to
+    `now` (still legitimately waiting). Overlaps are NOT merged here —
+    `external_wait_seconds` merges for the budget, `wait_breakdown` needs the
+    per-class truth (a checkpoint held open WHILE a host agent also runs is
+    one wall-clock span but two waited-on parties).
+    """
     now = now or time.time()
-    from .state import EventLog
     spans: list[tuple[float, float | None, str]] = []  # (open_ts, close_ts, key)
     open_by_key: dict[str, float] = {}
     for e in EventLog(ws).replay():
@@ -346,11 +517,26 @@ def external_wait_seconds(ws: Path, now: float | None = None) -> float:
                 spans.append((open_by_key.pop(key), e["ts"], key))
     for key, t in open_by_key.items():  # still waiting now
         spans.append((t, None, key))
-    if not spans:
+    return [(s, e if e is not None else now, k, e is None) for s, e, k in spans]
+
+
+def external_wait_seconds(ws: Path, now: float | None = None) -> float:
+    """Dual-timer accounting (C-5 / v1.6): time spent waiting OUTSIDE the
+    pipeline's own compute must not consume the run's wall-clock budget. Two
+    wait classes, both derived from events.ndjson so a mid-wait crash can't
+    leak an open timer (the interval is reconstructed from the log, not from
+    mutable state):
+
+      - human approval: checkpoint_requested -> checkpoint_cleared (by name)
+      - host-agent execution: host_dispatched -> host_result|host_timeout (by phase)
+
+    An open interval counts up to `now` (still legitimately waiting). Overlaps
+    are merged (nested begins don't double-count)."""
+    ivs = sorted((s, e) for s, e, _, _ in _wait_spans(ws, now))
+    if not ivs:
         return 0.0
     # true merge of overlapping intervals (a checkpoint held open *while* a host
     # agent also runs is ONE wall-clock span, not two summed waits)
-    ivs = sorted((s, e if e is not None else now) for s, e, _ in spans)
     total = 0.0
     cs, ce = ivs[0]
     for s, e in ivs[1:]:
@@ -361,6 +547,52 @@ def external_wait_seconds(ws: Path, now: float | None = None) -> float:
             cs, ce = s, e
     total += max(0.0, ce - cs)
     return total
+
+
+def wait_breakdown(ws: Path, now: float | None = None) -> dict:
+    """External wait split by WHO was waited on — the human-turnover metric
+    `external_wait_seconds` (a single merged total) cannot give.
+
+      - `human_seconds`: checkpoint_requested -> checkpoint_cleared spans (a
+        person deciding); open spans count up to `now`.
+      - `host_agent_seconds`: host_dispatched -> host_result|host_timeout.
+      - `checkpoints`: per-checkpoint seconds, so one stuck human is visible
+        instead of being averaged away across the run.
+      - `open_human_spans` / `open_checkpoints`: decisions still owed, and
+        when each was asked. An open span is counted up to `now` — pass the
+        run's evidence horizon (its last event ts), not wall-clock, when the
+        result must be reproducible from disk (ledger rows); pass wall-clock
+        only for a live "how long have they been keeping us waiting" read.
+
+    Absence is not zero: a workspace with no kernel event log (a Mode A run
+    legitimately has none) is `measured: False` with `human_seconds: None` —
+    "not measured", never 0.0. A log with no wait events is a measured zero.
+    """
+    p = Path(ws) / ".sciforge" / "events.ndjson"
+    if not p.is_file():
+        return {"measured": False, "reason": "no_kernel_event_log",
+                "human_seconds": None, "host_agent_seconds": None,
+                "checkpoints": {}, "open_human_spans": 0, "open_checkpoints": {}}
+    now = now or time.time()
+    human = host = 0.0
+    per_ck: dict[str, float] = {}
+    open_since: dict[str, float] = {}
+    open_human = 0
+    for s, e, key, still_open in _wait_spans(ws, now):
+        dur = max(0.0, e - s)
+        if key.startswith("ck:"):
+            human += dur
+            ck = str(key[3:])
+            per_ck[ck] = round(per_ck.get(ck, 0.0) + dur, 3)
+            if still_open:
+                open_human += 1
+                open_since[ck] = s
+        else:
+            host += dur
+    return {"measured": True, "human_seconds": round(human, 3),
+            "host_agent_seconds": round(host, 3),
+            "checkpoints": per_ck, "open_human_spans": open_human,
+            "open_checkpoints": open_since}
 
 
 def accrue(ws: Path, *, phase: str, cost_usd: float | None = None,

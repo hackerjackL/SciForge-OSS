@@ -33,7 +33,7 @@ def main() -> int:
     if args.strict_llm:
         try:
             from sciforge.providers import Providers
-            prov = Providers()
+            prov = Providers(workspace=args.workspace)  # per-call usage -> .sciforge/USAGE_LOG.jsonl
         except Exception:
             prov = None
     status, doc = mon_mod.evaluate(args.workspace, providers=prov)

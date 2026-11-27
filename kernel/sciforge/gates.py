@@ -87,6 +87,23 @@ def security_scan_script(script_path: Path) -> dict:
             "target": str(script_path), "exit": p.returncode, "output": (p.stdout + p.stderr)[-4000:]}
 
 
+# The boundary pass set — the SAME three states commit_boundary() enforces
+# (pipeline.py: "anything that is not a clean pass/skip blocks the boundary"
+# filters on status not in ("PASS", "SKIP", "NOT_APPLICABLE")). NOT_APPLICABLE
+# is a first-class verdict state in this system, not an outlier:
+# scripts/validate_verdicts.py carries it in SIX_STATE_VERDICTS, pipeline.SEV
+# scores it, and the kernel itself EMITS it for a routing-skipped phase
+# ("phase N/A on route", pipeline.run_phase). A composite gate below therefore
+# aggregates its sub-checks against the same set commit_boundary will use, so
+# the two can never disagree about the same run. No sub-check can currently
+# report NOT_APPLICABLE — every mapping is a returncode / stdout marker folded
+# into PASS/SKIP/FAIL — so today this only removes a latent divergence: if a
+# future sub-gate gains a NOT_APPLICABLE branch, it must be able to pass a
+# boundary it legitimately has nothing to check (as commit_boundary already
+# allows) instead of being silently refused by a two-state aggregation.
+BOUNDARY_PASS = ("PASS", "SKIP", "NOT_APPLICABLE")
+
+
 def figure_gates(ws: Path) -> dict:
     # BUG-5 workaround: the script's first arg is paper_dir (must contain main.tex),
     # not the workspace root; figures live at ws/figures in the canonical layout.
@@ -102,7 +119,7 @@ def figure_gates(ws: Path) -> dict:
         "status": "SKIP" if "figure_style SKIP" in (s.stdout + s.stderr)
         else ("PASS" if s.returncode == 0 else "FAIL"),
         "exit": s.returncode, "output": (s.stdout + s.stderr)[-2000:]}
-    ok = all(c["status"] in ("PASS", "SKIP") for c in checks.values())
+    ok = all(c["status"] in BOUNDARY_PASS for c in checks.values())
     return {"gate": "figures_embedded_via_renderer", "status": "PASS" if ok else "FAIL",
             "exit": p.returncode, "checks": checks,
             "output": (p.stdout + p.stderr)[-2000:]}
@@ -147,7 +164,7 @@ def wrap_up_gates(ws: Path) -> dict:
                           "exit": ca.returncode,
                           "output": (ca.stdout + ca.stderr)[-2000:]},
     }
-    ok = all(c["status"] in ("PASS", "SKIP") for c in checks.values())
+    ok = all(c["status"] in BOUNDARY_PASS for c in checks.values())
     return {"gate": "wrap_up", "status": "PASS" if ok else "FAIL", "checks": checks}
 
 
@@ -301,7 +318,7 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
             prov = None
             try:
                 from .providers import Providers
-                prov = Providers()
+                prov = Providers(workspace=ws)  # per-call usage -> .sciforge/USAGE_LOG.jsonl
             except Exception:
                 prov = None
             status, doc = mon_mod.evaluate(ws, providers=prov)

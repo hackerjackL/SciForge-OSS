@@ -27,7 +27,7 @@ The DAG is identical across modes; the enforcement strength is not. **Enforced**
 | REP plan + off-plan loopback detection ([`kernel/sciforge/rep.py`](kernel/sciforge/rep.py)) | Enforced: compiled at phase 1, `check_plan` on every boundary from phase 2. A fired loopback's `fallback_consumed` result is recorded in the event log — an off-plan loopback is recorded, not blocked | Not in force: nothing compiles `REP.json`; `gate_all.py` reports `rep_plan_present` as UNPROTECTED |
 | Node registry + claim anchors ([`kernel/sciforge/nodes.py`](kernel/sciforge/nodes.py), [`scripts/claim_anchor_gate.py`](scripts/claim_anchor_gate.py)) | Enforced: nodes auto-registered after 6b/6c/10, claims anchored after 10, gate run at wrap-up (16) | Not in force: `NODES.json` is never written, so the gate SKIPs; `gate_all.py` reports UNPROTECTED whenever claims or experiment evidence exist |
 | Node fork / resume from a node (`sciforge fork`) | Available (`nodes.fork`) | Not available |
-| Method registry hash lock (`REGISTRY_HASH.txt`) | Enforced at 5 by the `hash` gate (missing/BLOCKED/malformed refuses the boundary) | Advisory: the method-registry skill writes it; `gate_all.py` validates the file in either canonical location |
+| Method registry hash lock (`REGISTRY_HASH.txt`) | Enforced at 5 by the `hash` gate (missing/BLOCKED/malformed refuses the boundary); L4 additionally compares the lock against the locked registry slice and loops back on post-lock drift — the kernel compares but does not re-lock (rebuilding the registry is the host's work), 3 rounds then BLOCKED | Advisory: the method-registry skill writes it; `gate_all.py` validates the file in either canonical location |
 | INV-G1 problem anchor (`PROBLEM_HASH.txt`) | Enforced at 9 by `hash_match` against the `problem_hash` frozen in RUNSTATE | Partly protected: the invariant-check skill writes the hash file, but RUNSTATE carries no frozen reference by default, so `gate_all.py` reports `inv_g1` as UNPROTECTED unless the workspace records one |
 | Security scan of agent scripts ([`scripts/security_scan.py`](scripts/security_scan.py)) | Enforced at 6b/6c over `src/**/*.py` + `experiments/**/*.py`; a BLOCKED-class finding refuses the boundary | Advisory; `gate_all.py` runs the same scan |
 | Dependency allowlist ([`scripts/dep_gate.py`](scripts/dep_gate.py)) | Enforced at 6b/6c | Advisory; `gate_all.py` |
@@ -80,8 +80,8 @@ The human user supplies the specific problem. OSS does **not** auto-search any p
 | **Meta-skill** | `/idea-discovery` | Generate + pre-screen 8-12 idea candidates via MCTS (4 rounds) |
 | **Meta-skill** | `/universal-retrieval` | Literature survey + multi-layer anti-hallucination citation verification (arXiv + CrossRef mandatory; Semantic Scholar Layer 3 when reachable) |
 | **Meta-skill** | `/unified-plotting` | Render publication-quality figures (dopamine palette + Layer 2 data colormaps) |
-| **Meta-skill** | `/dynamic-sandbox` | Lightweight numerical sanity checks (Python/numpy, no GPU) |
-| **Meta-skill** | `/dynamic-tooling` | On-the-fly tooling for the sandbox |
+| **Meta-skill** | `/dynamic-sandbox` | Lightweight numerical sanity checks (Python/numpy, no GPU); DAG co-skill at 6a/6b/6c |
+| **Meta-skill** | `/dynamic-tooling` | On-the-fly tooling for the sandbox; DAG co-skill at 6b/6c — authored tools land under `src/` (or `experiments/`), never `tools/` |
 | **Meta-skill** | `/domain-learner` | Learns the domain signature from literature (sole writer, v2.8) |
 | **Meta-skill** | `/domain-signature` | Rule-based signature hint (optional fast-path, v2.8) |
 | **Meta-skill** | `/novelty-check` | 4-dim novelty evaluation + collision audit (v5.0) |

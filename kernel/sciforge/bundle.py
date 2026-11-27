@@ -7,12 +7,108 @@ every boundary. The kernel solves both mechanically: every phase prompt IS a
 freshly built bundle file (small, pointer-only) whose tail is the verbatim
 hard-constraint recitation computed from live state (routing, budgets, matrix,
 kill/BA counters) — nothing is left to the model's memory.
+
+Co-skills (v1.8.1): some phases need more than one skill contract — 6a/6b/6c
+load a computation sandbox (and 6b/6c a tool builder) alongside their primary
+support skill, because those meta-skills are already named as references by
+theory-derivation and experiment-execution. `phase_skills()` resolves the load
+list; `co_skill_block()` names each one in the bundle and recites any scope
+ruling declared for it in phasegraph.json's `skill_scopes`. Only pointers and
+frontmatter metadata are emitted — a co-skill's body is never inlined, exactly
+as for the primary skill.
 """
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+GRAPH_PATH = REPO_ROOT / "kernel" / "config" / "phasegraph.json"
+
+CO_SKILLS_HEADING = "## Co-skills (load these too — same pointer-load rule)"
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
+_META_KEYS = ("name", "version", "role", "description")
+
+
+def phase_skills(phase: dict) -> list[str]:
+    """Every skill contract a phase must load, primary first.
+
+    `skill` (single string) is the primary and the only field pre-v1.8.1
+    consumers read — pipeline's phase_entered event, rep.compile_rep's
+    objectives, the e2e fixture. `skills` is the co-skill form and must carry
+    the primary as its first entry; when it is absent the list degrades to
+    `[skill]`, so a phase that declares neither is simply kernel-native.
+    """
+    declared = phase.get("skills")
+    if declared is None:
+        primary = phase.get("skill")
+        return [primary] if primary else []
+    if isinstance(declared, str):  # tolerate a bare string where a list is due
+        declared = [declared]
+    out: list[str] = []
+    for rel in declared:
+        if rel and rel not in out:  # de-duplicate, order preserved
+            out.append(rel)
+    return out
+
+
+def skill_scopes() -> dict:
+    """Per-co-skill scope rulings declared in kernel/config/phasegraph.json.
+
+    Read fresh on every call (it is a small file and bundle building happens
+    once per phase dispatch) so a config edit is picked up without a restart,
+    and so tests can point GRAPH_PATH elsewhere.
+    """
+    try:
+        spec = json.loads(GRAPH_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in (spec.get("skill_scopes") or {}).items()
+            if isinstance(v, dict)}
+
+
+def _skill_frontmatter(rel: str) -> dict:
+    """name/version/role/description from a skill's frontmatter ({} if absent)."""
+    try:
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    m = _FRONTMATTER_RE.match(text)
+    if not m:
+        return {}
+    meta: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key in _META_KEYS and value:
+            meta[key] = value
+    return meta
+
+
+def co_skill_block(phase: dict) -> list[str]:
+    """Bundle lines naming a phase's co-skills ([] when it has only one)."""
+    skills = phase_skills(phase)
+    if len(skills) < 2:
+        return []
+    lines = ["", CO_SKILLS_HEADING, f"- primary contract: `{skills[0]}`"]
+    for rel in skills[1:]:
+        meta = _skill_frontmatter(rel)
+        role = meta.get("role", "co-skill")
+        desc = meta.get("description", "")
+        lines.append(f"- co-skill `{rel}` (role={role})"
+                     + (f": {desc}" if desc else ""))
+    # a declared scope ruling travels with the prompt, so the boundary it draws
+    # is read at the phase that must obey it rather than only in the contract
+    for rel in skills:
+        ruling = (skill_scopes().get(rel) or {}).get("ruling")
+        if ruling:
+            lines += ["", f"### Scope ruling — `{rel}`", ruling]
+    return lines
 
 
 def hard_constraints(ws: Path, budget: dict) -> list[str]:
@@ -63,13 +159,22 @@ def build(ws: Path, phase: dict, budget: dict, inputs_hint: dict | None = None) 
     """Write .sciforge/refine-logs/phase_<id>.bundle.md; return its path."""
     pid = phase["id"]
     p = ws / ".sciforge" / "refine-logs" / f"phase_{pid.replace('.', '_')}.bundle.md"
+    skills = phase_skills(phase)
+    task = (f"Execute phase {pid} per the skill contract at "
+            f"`{skills[0] if skills else '(kernel-native)'}`.")
+    if len(skills) > 1:
+        task += (" This phase also loads co-skills (see the Co-skills section): "
+                 + ", ".join(f"`{s}`" for s in skills[1:]) + ".")
     lines = [
         f"# SciForge phase bundle — {pid}: {phase['name']}",
         f"built_by=kernel@{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} mode=pointer-load",
         "",
         "## Task",
-        f"Execute phase {pid} per the skill contract at `{phase.get('skill') or '(kernel-native)'}`.",
+        task,
         "Read the skill file first; load only its declared references; produce the listed artifacts.",
+    ]
+    lines += co_skill_block(phase)
+    lines += [
         "",
         "## Required outputs (machine-checked at boundary)",
         json.dumps({"produces": phase.get("produces", []), "gate": phase.get("gate")},

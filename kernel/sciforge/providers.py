@@ -11,15 +11,23 @@ No third-party deps: urllib over https. Roles map to models in kernel/config/pro
 
 Usage is measured per call: input_tokens, output_tokens, cached tokens when the backend
 reports them — RUN_BUDGET.api_cost_usd becomes a real number, not an agent self-report.
+
+Per-call usage is also DURABLE: constructed with a workspace, every CallRecord
+(success and failure alike) is appended to `<ws>/.sciforge/USAGE_LOG.jsonl`, so
+tokens/latency/retries/cost by role survive the process. The in-memory usage_log
+alone died at exit, which made "real token accounting" true only inside one run;
+`load_usage` / `usage_summary` read the rows back after a restart.
 """
 from __future__ import annotations
 
 import json
 import os
 import random
+import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from . import limiter as _limiter
 
@@ -28,6 +36,10 @@ DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "config", "p
 # Role tiers: which role does which kind of work (phase roles from auto-pipeline).
 ROLES = ("ideation", "retrieval", "reasoning", "coding", "grading", "review",
          "adjudication", "writing")
+
+# Durable per-call usage ledger, same .sciforge/ convention as events.ndjson
+# and RUNSTATE.json (JSONL, append + fsync).
+USAGE_LOG_NAME = "USAGE_LOG.jsonl"
 
 
 class ProviderError(RuntimeError):
@@ -58,6 +70,102 @@ class CallRecord:
         return {k: getattr(self, k) for k in self.__slots__}
 
 
+def usage_log_path(ws) -> Path:
+    """Per-call usage ledger inside the workspace (`.sciforge/` convention)."""
+    return Path(ws) / ".sciforge" / USAGE_LOG_NAME
+
+
+def append_usage(ws, rec: dict) -> Path:
+    """Append one CallRecord row durably: JSONL, single append + fsync.
+
+    A torn tail line after a crash is skipped by `load_usage`, never fatal —
+    the same tolerance `ledger.load_ledger` already applies to its JSONL.
+    """
+    p = usage_log_path(ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    return p
+
+
+def load_usage(ws) -> list[dict]:
+    """Per-call usage rows that survived the process (restart-proof read)."""
+    rows: list[dict] = []
+    p = usage_log_path(ws)
+    if not p.is_file():
+        return rows
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue  # torn tail from a crash: skip, never fatal
+                if isinstance(d, dict):
+                    rows.append(d)
+    except OSError:
+        return []
+    return rows
+
+
+def usage_summary(rows: list[dict]) -> dict:
+    """Aggregate per-call rows: tokens/cost/latency by role and by backend/model.
+
+    This is the accounting surface RUN_BUDGET.api_cost_usd cannot provide: one
+    USD total says nothing about which role burned it, how many calls failed,
+    or how many retries the budget paid for.
+    """
+    def _z(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _bucket() -> dict:
+        return {"calls": 0, "input_tokens": 0, "output_tokens": 0,
+                "cached_tokens": 0, "cost_usd": 0.0, "latency_s": 0.0,
+                "retries": 0, "failures": 0}
+
+    by_role: dict[str, dict] = {}
+    by_model: dict[str, dict] = {}
+    total = _bucket()
+    total["calls"] = len(rows)
+    for r in rows:
+        it, ot, ct = int(_z(r.get("input_tokens"))), int(_z(r.get("output_tokens"))), \
+            int(_z(r.get("cached_tokens")))
+        cost, lat = _z(r.get("cost_usd")), _z(r.get("latency_s"))
+        retr, ok = int(_z(r.get("retries"))), bool(r.get("ok"))
+        for bucket, key in ((by_role, str(r.get("role") or "?")),
+                            (by_model, f"{r.get('backend') or '?'}/{r.get('model') or '?'}")):
+            b = bucket.setdefault(key, _bucket())
+            b["calls"] += 1
+            b["input_tokens"] += it
+            b["output_tokens"] += ot
+            b["cached_tokens"] += ct
+            b["cost_usd"] += cost
+            b["latency_s"] += lat
+            b["retries"] += retr
+            if not ok:
+                b["failures"] += 1
+        total["input_tokens"] += it
+        total["output_tokens"] += ot
+        total["cached_tokens"] += ct
+        total["cost_usd"] += cost
+        total["latency_s"] += lat
+        total["retries"] += retr
+        if not ok:
+            total["failures"] += 1
+    for b in list(by_role.values()) + list(by_model.values()) + [total]:
+        b["cost_usd"] = round(b["cost_usd"], 6)
+        b["latency_s"] = round(b["latency_s"], 3)
+    return {"total": total, "by_role": by_role, "by_model": by_model}
+
+
 def _anthropic_text(blocks: list) -> str:
     """Concatenate the assistant's text, ignoring non-text blocks.
 
@@ -85,13 +193,20 @@ def _anthropic_text(blocks: list) -> str:
 class Providers:
     """Routes a role -> backend/model, executes chat completion, returns (text, usage)."""
 
-    def __init__(self, config: dict | None = None, config_path: str | None = None):
+    def __init__(self, config: dict | None = None, config_path: str | None = None,
+                 workspace=None):
         self.cfg = config if config is not None else load_config(config_path)
         self.backends = self.cfg.get("backends", {})
         self.roles = self.cfg.get("roles", {})
         self.pricing = self.cfg.get("pricing_usd_per_mtok", {})
         self.usage_log: list[dict] = []
         self.total_cost = 0.0
+        # Durable per-call accounting: with a workspace, every CallRecord is
+        # appended to .sciforge/USAGE_LOG.jsonl, so tokens/latency/retries/
+        # cost by role survive the process instead of evaporating at exit.
+        # Construction never touches the disk — only a completed call does.
+        self.workspace = Path(workspace) if workspace is not None else None
+        self.persist_failures = 0
         # gateway support: Claude-compatible proxies (LiteLLM, enterprise gateways,
         # agent harnesses) export ANTHROPIC_BASE_URL/KEY; honor them over defaults.
         base = os.environ.get("ANTHROPIC_BASE_URL")
@@ -132,6 +247,23 @@ class Providers:
                 raise ProviderError("host_mode: no provider configured (kernel delegates LLM work to host agent)")
             raise ProviderError(f"role '{role}' unmapped in kernel/config/providers.json")
         return entry
+
+    def _persist(self, rec: CallRecord) -> None:
+        """Append one usage row to the workspace ledger.
+
+        A disk failure must never kill the LLM call — but it must never be
+        silent either (gate_all's UNPROTECTED lesson: a guarantee that did
+        not run must not read as a guarantee that passed): it is counted on
+        the instance and reported on stderr.
+        """
+        if self.workspace is None:
+            return
+        try:
+            append_usage(self.workspace, rec.as_dict())
+        except OSError as e:
+            self.persist_failures += 1
+            print(f"[sciforge] usage persist failed "
+                  f"({usage_log_path(self.workspace)}): {e}", file=sys.stderr)
 
     def _cost(self, backend: str, model: str, rec: CallRecord) -> float:
         price = self.pricing.get(f"{model}") or self.pricing.get(backend, {})
@@ -178,6 +310,7 @@ class Providers:
                 self.total_cost += rec.cost_usd
                 rec.latency_s = usage.pop("_latency", 0.0)
                 self.usage_log.append(rec.as_dict())
+                self._persist(rec)
                 return text, rec
             except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as e:
                 last_err = e
@@ -204,6 +337,7 @@ class Providers:
                          output_tokens=0, cached_tokens=0, latency_s=0.0, cost_usd=0.0,
                          ok=False, retries=retries, ts=time.time())
         self.usage_log.append(rec.as_dict())
+        self._persist(rec)  # a failed call is also budget spent: it must be countable
         raise ProviderError(f"role={role} backend={backend_name} failed after {retries} retries: {last_err}")
 
     def _protocol(self, backend_name: str) -> str:

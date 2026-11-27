@@ -361,8 +361,8 @@ SciForge-OSS/
 │   └── sciforge/                           ← 状态机 pipeline · events state · gates · approvals · execution · providers · review 跨模型审稿 · evolve PUCT+MAP-Elites · skills_pack 冻结包 · daemon · golden · cli
 ├── skills/
 │   ├── meta-skills/                        ← 8 个元技能
-│   │   ├── dynamic-sandbox/SKILL.md        ← 计算沙盒（数值 sanity check，无 GPU）
-│   │   ├── dynamic-tooling/SKILL.md        ← 工具制造
+│   │   ├── dynamic-sandbox/SKILL.md        ← 计算沙盒（数值 sanity check，无 GPU）；DAG 协同技能，挂 6a/6b/6c
+│   │   ├── dynamic-tooling/SKILL.md        ← 工具制造；DAG 协同技能，挂 6b/6c——产物落 src/（或 experiments/），绝不落 tools/
 │   │   ├── universal-retrieval/SKILL.md    ← 学术检索 + 多层防幻觉（6 源）
 │   │   ├── unified-plotting/SKILL.md       ← 矢量图表渲染（多巴胺 + Layer 2 数据热图）
 │   │   ├── idea-discovery/SKILL.md         ← [DAG] 多视角创意 + MCTS 迭代

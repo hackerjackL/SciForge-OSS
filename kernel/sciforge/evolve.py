@@ -7,9 +7,13 @@ patches + routing/weight config)**, not programs. Key properties, each absorbed:
 1. Two algorithms over one Domain seam (swap core, share scaffolding):
    - PUCT tree: rank + c_puct·P·√N_total/(1+N_child) selection. Continuous
      refinement of one patch lineage.
-   - OpenEvolve-style MAP-Elites: islands × (complexity×diversity) bins, ring
+   - OpenEvolve-style MAP-Elites: islands × (op-count × behavior) cells, ring
      migration, ε-greedy parent choice + an *inspiration* candidate maximally
      different from the parent. Wide idea spaces, no premature convergence.
+     The behavior axis is a bucket over the scorer's own byproduct — the
+     per-check pass count GateDomain returns in score()["features"] (the
+     scalar score is the fallback for scorers without it); the size axis is
+     the patch's op count. See MapElites._features.
 
 2. Four scoring modes over the same seam (the "what is better" definition):
    - gate_metric      — score = mechanical gate pass fraction (ci_check, tests,
@@ -23,9 +27,19 @@ patches + routing/weight config)**, not programs. Key properties, each absorbed:
    validators, or the scoring rubric itself — enforced by path allowlist AND by
    the scorer running from the pristine repo, not from the candidate.
 
-4. Three-shard defense (S12): rollout (search sees) / gate (rank on) /
-   held-out test (nobody sees until the end) — golden problems split; the
-   reported improvement number is from the held-out shard only.
+4. Three-shard defense (S12) — WIRED as of the golden-set expansion. The
+   golden problems (golden.py GOLDEN, round-robin over the 4 verification
+   routes) are split 40/40/20 by `split_shards` into rollout/gate
+   (search-visible) and a `test` shard. `heldout_viability` gates the claim:
+   a test shard with < MIN_HELDOUT_ITEMS problems (or empty search shards)
+   is refused, never faked. Shard-aware domains (GateDomain / HybridDomain,
+   any scorer whose score() accepts `shard=`) score the search battery on
+   shard="search" and the winner on shard="test" — problems the search never
+   saw — and EvolutionRun reports held_out={"reported": True, "score",
+   "baseline_score", "improvement", ...}. Domains that cannot score a shard
+   (stub/test scorers, the bare gate without golden checks) keep the honest
+   refusal: {"reported": False, "reason": "held_out_not_scorable"} plus a
+   same-battery confirmation under the label shard="final".
 
 5. Pre-flight probe (S13): before spending budget, prove the scorer separates
    a good patch from a deliberately corrupted one. Flat scorer = rejected run.
@@ -36,6 +50,7 @@ run is replayable and auditable. Stdlib-only like the rest of the kernel.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import random
@@ -68,7 +83,12 @@ class Patch(dict):
     """One evolution candidate = an ordered list of {path, old, new} replacements."""
 
     def text(self) -> str:
-        return json.dumps({"ops": [{"path": o["path"], "old": o["old"][:80], "new": o["new"][:80]}
+        # Identity must cover the COMPLETE op text. This used to truncate
+        # old/new to 80 chars, so two candidates differing only after the
+        # cutoff serialized identically and shared one digest — while digest()
+        # is the candidate identity in the run history (and the archive dedup
+        # key). Two genuinely different candidates collapsed into one.
+        return json.dumps({"ops": [{"path": o["path"], "old": o["old"], "new": o["new"]}
                                    for o in self["ops"]]}, ensure_ascii=False)
 
     def digest(self) -> str:
@@ -209,11 +229,49 @@ def revert_patch(ws: Path, applied: list[str]) -> None:
 
 
 # ---------------- scorers (Domain seam) ----------------
+def _accepts_shard(domain) -> bool:
+    """Does this scorer ACTUALLY score a shard — not merely accept the kwarg?
+
+    HybridDomain delegates to its gate, so a hybrid over a shard-blind gate is
+    itself shard-blind; without this check a full-battery score could wear the
+    held-out label. Preference order: the explicit supports_shard() protocol,
+    then signature inspection (for scorers that take `shard` without the
+    protocol), then False (stub/test scorers).
+    """
+    fn = getattr(domain, "supports_shard", None)
+    if callable(fn):
+        return bool(fn())
+    try:
+        return "shard" in inspect.signature(domain.score).parameters
+    except (TypeError, ValueError):  # builtins / C callables without signatures
+        return False
+
+
+def _domain_score(domain, patch, shard: str | None = None) -> dict:
+    """Call the Domain seam, passing `shard` only to scorers that accept it."""
+    if shard is not None and _accepts_shard(domain):
+        return domain.score(patch, shard=shard)
+    return domain.score(patch)
+
+
 class Domain:
-    """The seam: start candidate, score(candidate)->number, prompt(candidate)->mutation ask."""
+    """The seam: start candidate, score(candidate)->number, prompt(candidate)->mutation ask.
+
+    Shard-aware scorers (S12 held-out) additionally accept score(candidate,
+    shard=...): shard="search" scores the search-visible battery, shard="test"
+    scores held-out problems only. Scorers without the kwarg are treated as
+    unable to score a shard, and the run then refuses to report a held-out
+    number rather than passing a full-battery score off as one.
+    """
 
     name = "domain"
     frozen_rubric: str = ""
+
+    def supports_shard(self) -> bool:
+        """Can this scorer score a single shard? False by default: a scorer
+        without shard support must never have its full-battery score reported
+        as a held-out number."""
+        return False
 
     def score(self, patch: Patch) -> dict:
         raise NotImplementedError
@@ -224,27 +282,61 @@ class Domain:
 
 class GateDomain(Domain):
     """Hard scorer: mechanical gate fraction. Used for skill patches whose target
-    behavior is testable (schemas, validators, golden-set verdict completeness)."""
+    behavior is testable (schemas, validators, golden-set verdict completeness).
+
+    Shard-aware (S12). Checks may carry a "shard" tag:
+      shard="search"  runs for the search battery (shard="search") and the
+                      full battery (shard=None)
+      shard="test"    runs ONLY for the held-out battery (shard="test")
+      untagged         shared regression checks: run for shard=None and
+                      shard="search", deliberately excluded from the pure
+                      held-out score so that number measures unseen problems
+                      only — never the battery the search was ranked on.
+    """
 
     def __init__(self, checks: list[dict], root: Path | None = None):
-        self.checks = checks  # [{id, cmd, expect_pass}]
+        self.checks = checks  # [{id, cmd, expect_pass, shard?}]
         self.root = Path(root or REPO_ROOT)  # scratch checkout: tests see the PATCHED tree
 
     name = "gate_metric"
 
-    def score(self, patch: Patch) -> dict:
+    def supports_shard(self) -> bool:
+        return True
+
+    @staticmethod
+    def _in_shard(check: dict, shard: str | None) -> bool:
+        if shard is None:
+            return True
+        tag = check.get("shard")
+        if shard == "test":
+            return tag == "test"      # pure held-out: unseen material only
+        return tag in (None, shard)   # search battery: shared + search-tagged
+
+    def score(self, patch: Patch, *, shard: str | None = None) -> dict:
         results = []
         hard_ids: set[str] = set()
         for c in self.checks:
+            if not self._in_shard(c, shard):
+                continue
             p = subprocess.run(c["cmd"], shell=True, cwd=str(self.root),
                                capture_output=True, text=True, timeout=c.get("timeout", 600))
             results.append({"id": c["id"], "passed": p.returncode == 0,
                             "tail": (p.stdout + p.stderr)[-500:]})
             hard_ids.update(c.get("hard", []))
+        if not results:
+            # An empty shard has no measurable score; callers must not read 0.0
+            # as a real result (viability gates the report, so this is a guard).
+            return {"score": 0.0, "hard_fail": False, "results": [],
+                    "note": "empty_shard"}
         passed = sum(1 for r in results if r["passed"])
         return {"score": passed / max(1, len(results)),
                 "hard_fail": any((not r["passed"]) and r["id"] in hard_ids for r in results),
-                "results": results}
+                "results": results,
+                # behavioral byproduct: the per-check vector this scorer just
+                # computed, structured so MAP-Elites can use it as a descriptor
+                # (the fraction above is the same information, collapsed).
+                "features": {"pass_count": passed, "n_checks": len(results),
+                             "failed": [r["id"] for r in results if not r["passed"]]}}
 
 
 class JudgeDomain(Domain):
@@ -323,17 +415,42 @@ class HybridDomain(Domain):
     """Cascading multi-evaluator (AlphaEvolve): cheap deterministic gates FIRST,
     then research-validity, and only then the expensive LLM judge. A candidate
     that fails any hard layer is never judged — the shortest path to a high score
-    must never be to weaken the measuring instrument."""
+    must never be to weaken the measuring instrument.
+
+    Shard-aware: `shard` is forwarded to the gate layer. shard="test" is the
+    held-out measurement and returns the gate fraction over test-tagged checks
+    ONLY — judge and research score the patch TEXT (taste / integrity), not
+    problem outcomes, so including them would dilute "unseen problems" with
+    search-visible opinion. A hard fail on the test battery still zeroes. If
+    the gate itself cannot scope checks, the held-out battery is REFUSED
+    (note=held_out_unscorable) — a full-battery score must never wear the
+    held-out label.
+    """
 
     name = "hybrid"
+
+    def supports_shard(self) -> bool:
+        # shard-blind only if its gate is: a hybrid over a gate that cannot
+        # scope checks cannot produce a held-out number either.
+        return _accepts_shard(self.gate)
 
     def __init__(self, gate: GateDomain, judge: JudgeDomain, weight=0.6,
                  research: "ResearchDomain | None" = None):
         self.gate, self.judge, self.w = gate, judge, weight
         self.research = research or ResearchDomain()
 
-    def score(self, patch: Patch) -> dict:
-        g = self.gate.score(patch)  # cheapest: CI/schemas/golden
+    def score(self, patch: Patch, *, shard: str | None = None) -> dict:
+        if shard == "test":
+            if not self.supports_shard():
+                # refuse rather than return a full-battery score under the
+                # held-out label
+                return {"score": 0.0, "hard_fail": False, "results": [],
+                        "note": "held_out_unscorable",
+                        "reason": "gate_not_shard_aware"}
+            g = self.gate.score(patch, shard="test")
+            return {**g, "score": 0.0 if g.get("hard_fail") else g["score"],
+                    "judged": False, "reason": "held_out_gate_only"}
+        g = _domain_score(self.gate, patch, shard)  # cheapest: CI/schemas/golden
         if g.get("hard_fail"):
             return {**g, "score": 0.0, "judged": False, "reason": "hard_gate_fail"}
         r = self.research.score(patch)  # next: science-integrity regex
@@ -374,16 +491,20 @@ def _balanced_obj(raw: str) -> str:
 
 
 # ---------------- pre-flight probe (S13) ----------------
-def probe(domain: Domain, seed: Patch, rng: random.Random) -> dict:
-    """4 checks: discriminates good-vs-corrupt, headroom, stability, repairable errors."""
+def probe(domain: Domain, seed: Patch, rng: random.Random, shard: str | None = None) -> dict:
+    """4 checks: discriminates good-vs-corrupt, headroom, stability, repairable errors.
+
+    `shard` (optional) scopes the probe battery; the caller passes the SEARCH
+    shard for shard-aware domains so the probe never touches held-out problems.
+    """
     corrupt = Patch({"ops": [dict(op, new="###CORRUPT###\n" + op["new"][:10])
                              for op in seed["ops"]][:1] or []})
-    base = domain.score(seed)
+    base = _domain_score(domain, seed, shard)
     if not corrupt["ops"]:
         corrupt = Patch({"ops": [dict(seed["ops"][0], old=seed["ops"][0]["new"][:30],
                                       new=seed["ops"][0]["new"][:10] + "###CORRUPT###")]})
-    bad = domain.score(corrupt)
-    r1 = domain.score(seed); r2 = domain.score(seed)
+    bad = _domain_score(domain, corrupt, shard)
+    r1 = _domain_score(domain, seed, shard); r2 = _domain_score(domain, seed, shard)
     headroom = (base.get("score", 0) < 0.95)
     discriminates = abs(base.get("score", 0) - bad.get("score", 0)) > 0.05
     stable = abs(r1.get("score", 0) - r2.get("score", 0)) < 0.15
@@ -434,14 +555,52 @@ class MapElites:
         self.gen = 0
 
     @staticmethod
-    def _features(cand) -> tuple[int, int]:
-        txt = json.dumps(cand["ops"], ensure_ascii=False)
-        cx = min(len(cand["ops"]) - 1, 3)                      # complexity bins
-        div = min(int(hashlib.md5(txt.encode()).hexdigest()[:2], 16) * 4 // 256, 3)  # pseudo diversity
-        return cx, div
+    def _behavior_bucket(features, bins: int = 4) -> int:
+        """Bucket a scorer's behavioral byproduct into 0..bins-1.
 
-    def insert(self, cand, score, island=None):
-        cx, dv = self._features(cand)
+        Preferred input: GateDomain's structured features — pass_count over
+        n_checks (the per-check vector, not the collapsed fraction). Fallback
+        for scorers that only return a score: the score itself. No features at
+        all (e.g. a candidate rejected before scoring) -> bin 0.
+        """
+        if not isinstance(features, dict):
+            return 0
+        n = features.get("n_checks")
+        k = features.get("pass_count")
+        if isinstance(n, int) and n > 0 and isinstance(k, int):
+            frac = k / n
+        elif isinstance(features.get("score"), (int, float)):
+            frac = float(features["score"])
+        else:
+            return 0
+        return min(max(int(frac * bins), 0), bins - 1)
+
+    @staticmethod
+    def _features(cand, features=None, bins: int = 4) -> tuple[int, int]:
+        """Archive cell coordinates: (size axis, behavioral axis).
+
+        Axis 1 (cx): the patch's op count clamped to 0..3 — a static size
+        proxy, and what it claims to be. An empty patch (0 ops) maps to bin 0;
+        it can never go negative (the old min(len-1, 3) produced -1 and relied
+        on Python's negative-index wrap to survive).
+
+        Axis 2 (dv): a BEHAVIORAL bucket from the scorer's byproduct — the
+        per-check pass count when the domain provides it (GateDomain returns it
+        in score()["features"]), else the scalar score. Two candidates share a
+        cell when they have the same size AND the same measured behavior. This
+        replaces the old md5-of-text "pseudo diversity" axis, which spread
+        candidates by hash collision avoidance while saying nothing about
+        behavior. Bucketing is still lossy (bins=4): candidates with equal
+        pass counts but different pass patterns share a cell — the pattern
+        itself is kept in the archive entry ("failed" ids) for audit.
+        """
+        ops = cand.get("ops") or []
+        cx = min(max(len(ops) - 1, 0), 3)
+        dv = MapElites._behavior_bucket(features, bins)
+        return cx, dv
+
+    def insert(self, cand, score, island=None, features=None):
+        cx, dv = self._features(cand, features, self.bins)
         b = cx * self.bins + dv
         isl = self.islands if island is None else island
         cell = self.grid[isl % self.islands][b % (self.bins * self.bins)]
@@ -449,7 +608,11 @@ class MapElites:
             self.grid[isl % self.islands][b % (self.bins * self.bins)] = {
                 "score": score, "candidate": cand, "cx": cx, "div": dv}
         self.archive.append({"score": score, "candidate": cand, "island": isl,
-                             "cx": cx, "div": dv, "gen": self.gen})
+                             "cx": cx, "div": dv, "gen": self.gen,
+                             "passed": (features or {}).get("pass_count")
+                             if isinstance(features, dict) else None,
+                             "n_checks": (features or {}).get("n_checks")
+                             if isinstance(features, dict) else None})
 
     def best(self):
         cands = [c["candidate"] for row in self.grid for c in row if c["candidate"]]
@@ -494,14 +657,63 @@ def split_shards(golden: list[dict], rollout=0.4, gate=0.4) -> dict:
     return {"rollout": golden[:a], "gate": golden[a:a + b], "test": golden[a + b:]}
 
 
+# A held-out improvement claim needs a test shard big enough to mean something.
+# 0 or 1 problems is noise (and with the shipped 4-problem golden set the
+# 40/40/20 split leaves exactly 2 — the bare minimum). Refusing is the honest
+# move; re-labeling search-visible scores is the over-claim this repo forbids.
+MIN_HELDOUT_ITEMS = 2
+
+HELD_OUT_REFUSAL = (
+    "no held-out number is reported: a genuine one needs BOTH a shard-scored "
+    "domain (score(patch, shard=...)) AND a test shard of >= "
+    f"{MIN_HELDOUT_ITEMS} problems (heldout_viability). Without both, the "
+    "same-battery re-score is recorded under the label shard='final' as a "
+    "post-search confirmation — never re-labeled as held-out.")
+
+
+def heldout_viability(golden: list[dict], rollout=0.4, gate=0.4) -> dict:
+    """Can this problem set support an honest held-out improvement claim?
+
+    Returns the split plus a verdict. `reportable` is True only when the test
+    shard has >= MIN_HELDOUT_ITEMS problems AND the search shards are
+    non-empty — a split that leaves the search nothing to rank on cannot
+    produce an "improvement" either. Otherwise `reason` says why the number
+    must NOT be reported: held_out_shard_empty / held_out_shard_too_small /
+    search_shards_empty.
+    """
+    shards = split_shards(golden, rollout, gate)
+    n_test = len(shards["test"])
+    if n_test < MIN_HELDOUT_ITEMS:
+        return {"shards": shards, "reportable": False, "n_test": n_test,
+                "min_required": MIN_HELDOUT_ITEMS,
+                "reason": "held_out_shard_empty" if n_test == 0
+                          else "held_out_shard_too_small"}
+    if not shards["rollout"] and not shards["gate"]:
+        return {"shards": shards, "reportable": False, "n_test": n_test,
+                "min_required": MIN_HELDOUT_ITEMS, "reason": "search_shards_empty"}
+    return {"shards": shards, "reportable": True, "n_test": n_test,
+            "min_required": MIN_HELDOUT_ITEMS, "reason": None}
+
+
 # ---------------- search loop ----------------
 class EvolutionRun:
     def __init__(self, ws: Path, domain: Domain, mutator, *, algorithm="puct",
-                 budget=8, seed_patch: Patch | None = None, shard_check=None):
+                 budget=8, seed_patch: Patch | None = None, candidate_guard=None,
+                 heldout: dict | None = None):
         self.ws = ws; self.domain = domain; self.mutator = mutator
         self.algorithm = algorithm; self.budget = budget
         self.seed = seed_patch or Patch({"ops": []})
-        self.shard_check = shard_check or (lambda p: True)
+        # Structural guard on every evaluated candidate (editable paths only).
+        # Named for what it checks: this is NOT a shard mechanism.
+        self.candidate_guard = candidate_guard or (lambda p: True)
+        # S12 held-out: `heldout` is a heldout_viability() verdict (shards +
+        # reportable + reason). Without it — or without a shard-aware domain —
+        # the run refuses to report a held-out number instead of faking one.
+        self.heldout = heldout
+        self._shard_aware = _accepts_shard(domain)
+        self._search_shard = "search" if self._shard_aware else None
+        self._search_label = "search" if self._shard_aware else "gate"
+        self._last_features = None  # scorer byproduct of the latest _evaluate
         self.engine = (PUCT(domain) if algorithm == "puct"
                        else MapElites(domain))
         self.events_path = ws / ".sciforge" / f"evolve_{int(time.time())}.ndjson"
@@ -519,18 +731,19 @@ class EvolutionRun:
         return self._emit(kind, **kw)
 
     def run(self) -> dict:
-        pr = probe(self.domain, self.seed, random.Random(42))
+        pr = probe(self.domain, self.seed, random.Random(42), shard=self._search_shard)
         self._emit("probe", **pr)
         if not pr["ok"]:
             return {"status": "rejected_scoring", "probe": pr, "events": str(self.events_path)}
         budget_left = self.budget
-        # expand seed first
-        sc = self._evaluate(self.seed, parent_idx=-1)
+        # expand seed first — scored on the search-visible battery only
+        sc = self._evaluate(self.seed, parent_idx=-1, shard=self._search_label,
+                            score_shard=self._search_shard)
         if self.algorithm == "puct":
             self.engine.expand(-1, self.seed, prior=1.0)
             self.engine.backprop(0, sc)
         else:
-            self.engine.insert(self.seed, sc)
+            self.engine.insert(self.seed, sc, features=self._last_features)
         while budget_left > 0:
             if self.algorithm == "puct":
                 parent_idx = self.engine.select()
@@ -539,7 +752,8 @@ class EvolutionRun:
                 inspire = None
                 children = self._mutate(parent, inspire)
                 child = children[0]
-                score = self._evaluate(child, parent_idx)
+                score = self._evaluate(child, parent_idx, shard=self._search_label,
+                                       score_shard=self._search_shard)
                 self.engine.expand(parent_idx, child, prior=score)
                 self.engine.backprop(len(self.engine.nodes) - 1, score)
             else:
@@ -548,9 +762,10 @@ class EvolutionRun:
                     break
                 children = self._mutate(parent, inspire)
                 child = children[0]
-                score = self._evaluate(child, -1)
+                score = self._evaluate(child, -1, shard=self._search_label,
+                                       score_shard=self._search_shard)
                 island = self.engine.gen % self.engine.islands
-                self.engine.insert(child, score, island)
+                self.engine.insert(child, score, island, features=self._last_features)
                 self.engine.gen += 1
                 if self.engine.gen % self.engine.mig == 0:
                     self.engine.migrate()
@@ -558,15 +773,60 @@ class EvolutionRun:
             budget_left -= 1
             self._emit("expanded", parent_score=parent_score, child_score=score,
                        algorithm=self.algorithm)
-        # held-out evaluation on test shard (nobody steered on it)
+        # ---- held-out verdict (S12) ----
         best_score, best = self._best()  # _best returns (score, candidate)
-        held = None
-        if best is not None:
-            held = self._evaluate(best, -1, shard="test", apply=True)
+        held = self._heldout_verdict(best)
         return {"status": "done", "algorithm": self.algorithm,
                 "best_score": best_score, "best_patch": best["ops"] if best else None,
                 "held_out": held, "events": str(self.events_path),
                 "history": self.results}
+
+    def _heldout_verdict(self, best) -> dict:
+        """S12: report a held-out improvement number ONLY when a shard-scored
+        domain AND a big-enough test shard both exist; otherwise refuse with
+        the reason — never a re-labeled search-visible score.
+
+        Reported shape (readers: ledger._gain_row looks at "score"):
+          {"reported": True, "score": <best on the unseen shard>,
+           "baseline_score": <seed on the unseen shard>, "improvement": ...,
+           "test_shard_size": n}
+        Refused shape (T2 contract, unchanged for non-scorable setups):
+          {"reported": False, "reason": ..., "detail": ..., "final_battery_score": ...}
+        """
+        if best is None:
+            return {"reported": False, "reason": "no_candidate",
+                    "detail": "the search produced no scored candidate"}
+        viable = bool(self._shard_aware and self.heldout and self.heldout.get("reportable"))
+        if not viable:
+            # same-battery confirmation under an honest label (never "test")
+            final = self._evaluate(best, -1, shard="final")
+            if not self._shard_aware:
+                reason = "held_out_not_scorable"
+            else:
+                reason = (self.heldout or {}).get("reason") or "held_out_not_configured"
+            return {"reported": False, "reason": reason, "detail": HELD_OUT_REFUSAL,
+                    "final_battery_score": final}
+        baseline = self._evaluate(self.seed, -1, shard="test", score_shard="test")
+        # A baseline of 0.0 must mean "scored zero", never "never applied":
+        # an unapplied seed would fake a huge improvement. The history entry
+        # carries the apply rejection when there is one.
+        baseline_entry = self.results[-1] if self.results else {}
+        if baseline < 0 or baseline_entry.get("rejected"):
+            return {"reported": False, "reason": "held_out_baseline_unevaluable",
+                    "detail": "the seed patch did not apply (or failed the "
+                              "candidate guard) on the held-out battery, so no "
+                              "baseline exists to measure improvement against",
+                    "final_battery_score": None}
+        best_ho = self._evaluate(best, -1, shard="test", score_shard="test")
+        held = {"reported": True, "reason": None,
+                "score": best_ho, "baseline_score": baseline,
+                "improvement": round(best_ho - baseline, 4),
+                "test_shard_size": self.heldout.get("n_test"),
+                "detail": "scored on the held-out golden shard the search never "
+                          "saw (shard-aware domain + test shard >= "
+                          f"{MIN_HELDOUT_ITEMS} problems)"}
+        self._emit("held_out", **held)
+        return held
 
     def _mutate(self, parent: Patch, inspire) -> list[Patch]:
         """All mutator output crosses the mechanical guard before evaluation.
@@ -588,20 +848,35 @@ class EvolutionRun:
             out.append(clean)
         return out
 
-    def _evaluate(self, patch: Patch, parent_idx: int, *, shard="gate", apply=True) -> float:
+    def _evaluate(self, patch: Patch, parent_idx: int, *, shard="gate", score_shard=None) -> float:
         """Apply to the scratch checkout, score mechanically, revert — the pristine
-        tree is always the mutation baseline (score-freeze invariant)."""
-        if not self.shard_check(patch):
+        tree is always the mutation baseline (score-freeze invariant).
+
+        `shard` is the history provenance label ("search" = search-visible
+        battery, "test" = held-out battery, "final" = same-battery
+        confirmation). `score_shard` scopes the domain battery for shard-aware
+        scorers (None = full battery). The label alone never implies the
+        scoring set was unseen — only score_shard="test" on a shard-aware
+        domain means held-out.
+        """
+        if not self.candidate_guard(patch):
+            self._last_features = None
             return -1.0
         res = apply_patch(self.ws, patch)
         try:
             if not res["ok"]:
+                self._last_features = None
                 self.results.append({"digest": patch.digest(), "score": 0.0,
                                      "rejected": res["rejected"], "shard": shard})
                 return 0.0
-            sc = self.domain.score(patch)
+            sc = _domain_score(self.domain, patch, score_shard)
         finally:
             revert_patch(self.ws, res.get("applied", []))
+        # behavioral byproduct for the MAP-Elites descriptor: the scorer's
+        # structured features when it provides them, else the scalar score
+        self._last_features = (sc.get("features")
+                               if isinstance(sc, dict) and sc.get("features")
+                               else ({"score": sc.get("score")} if isinstance(sc, dict) else None))
         self.results.append({"digest": patch.digest(), **{k: v for k, v in sc.items() if k != "results"},
                              "shard": shard})
         return sc["score"]

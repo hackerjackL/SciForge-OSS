@@ -1,7 +1,7 @@
 ---
 name: auto-pipeline
 version: 1.8.0
-description: "SciForge-OSS autonomous 26-node research pipeline: one scientific question → submission-ready paper. Idea discovery → theory derivation → experiments → logic/leakage audits → paper writing → compile → cross-model review → citation audit. v3.4 adds: human_skip=true (production-grade checkpoint skip), figure budget + composite/group figures, Reproducibility/Data Availability statements, LaTeX pipeline-leakage scrub gate. Invoke when the user wants a complete end-to-end research run on a specific problem or Q-id. Single-question per invocation (does not auto-iterate over all problems). Calls sub-skills (domain-learner, idea-discovery, novelty-check, universal-retrieval, theory-derivation, experiment-execution, leakage-audit, logic-verification, paper-writing, paper-compile, auto-review-loop, citation-audit) via use_skill during the run."
+description: "SciForge-OSS autonomous 26-node research pipeline: one scientific question → submission-ready paper. Idea discovery → theory derivation → experiments → logic/leakage audits → paper writing → compile → cross-model review → citation audit. v3.4 adds: human_skip=true (production-grade checkpoint skip), figure budget + composite/group figures, Reproducibility/Data Availability statements, LaTeX pipeline-leakage scrub gate. Invoke when the user wants a complete end-to-end research run on a specific problem or Q-id. Single-question per invocation (does not auto-iterate over all problems). Calls sub-skills (domain-learner, idea-discovery, novelty-check, universal-retrieval, theory-derivation, experiment-execution, dynamic-sandbox, dynamic-tooling, leakage-audit, logic-verification, paper-writing, paper-compile, auto-review-loop, citation-audit) via use_skill during the run."
 argument-hint: "[Q-id or research question] — effort: lite|balanced|max|beast, human_skip: true|false, test_mode: true|false"
 type: orchestrator
 role: single-question-research-orchestrator
@@ -227,7 +227,7 @@ has nothing to inspect.
 | Method registry hash lock (`REGISTRY_HASH.txt`) | Enforced at 5 by the `hash` gate (missing/BLOCKED/malformed refuses the boundary) | Advisory: the method-registry skill writes it; `gate_all.py` validates the file in either canonical location |
 | INV-G1 problem anchor (`PROBLEM_HASH.txt`) | Enforced at 9 by `hash_match` against the `problem_hash` frozen in RUNSTATE | Partly protected: the invariant-check skill writes the hash file, but RUNSTATE carries no frozen reference by default, so `gate_all.py` reports `inv_g1` as UNPROTECTED unless the workspace records one |
 | Security scan of agent scripts ([`security_scan.py`](../../../scripts/security_scan.py)) | Enforced at 6b/6c over `src/**/*.py` + `experiments/**/*.py`; a BLOCKED-class finding refuses the boundary | Advisory; `gate_all.py` runs the same scan |
-| Dependency allowlist ([`dep_gate.py`](../../../scripts/dep_gate.py)) | Enforced at 6b/6c | Advisory; `gate_all.py` |
+| Dependency allowlist ([`dep_gate.py`](../../../scripts/dep_gate.py)) | Enforced at 6b/6c over `src/` + `figures/`; a tool authored by the `dynamic-tooling` co-skill must land under `src/` (or `experiments/`) and be imported as a sibling module — `tools/` is outside the scan surface, so an import root there is silently exempt rather than refused | Advisory; `gate_all.py` |
 | Pre-execution integrity monitor ([`monitor.py`](../../../kernel/sciforge/s2/monitor.py), [`s2_integrity_gate.py`](../../../scripts/s2_integrity_gate.py)) | Enforced at 6b/6c; the semantic D1 tier runs only when a provider gateway is configured | Advisory: the CLI runs the deterministic D2/D3 core; D1 needs `--strict-llm` and configured providers (`gate_all.py --integrity-llm`) |
 | Smoke gate ([`smoke_gate.py`](../../../scripts/smoke_gate.py)) | Enforced at 6c | Advisory; `gate_all.py` |
 | Subset→full ladder ([`s2_ladder_gate.py`](../../../scripts/s2_ladder_gate.py)) | Enforced at 6c | Advisory; `gate_all.py` |
@@ -288,8 +288,11 @@ Phase 4targeted: /universal-retrieval — targeted waves per survivor (TARGETED_
 Phase  5: /method-registry — method binding + hash lock + forced human approval
 Phase  6: /verification-routing — experiment-first (default) / theory-only / hybrid
 Phase 6a: /theory-derivation [ROUTED] — SymPy derivation + step-by-step verification
+     └ Co-skill: /dynamic-sandbox
 Phase 6b: /experiment-execution --stage=toy [ROUTED] — idea life-or-death gate
+     └ Co-skills: /dynamic-sandbox, /dynamic-tooling
 Phase 6c: /experiment-execution --stage=full --background [ROUTED] — full matrix
+     └ Co-skills: /dynamic-sandbox, /dynamic-tooling
 Phase  7: /leakage-audit — Type I logic gap + Type IV empirical escape
 Phase  8: /logic-verification — 6-dimension / 20-category audit
 Phase  9: /invariant-check — INV-G1 problem-anchor freeze
@@ -336,9 +339,9 @@ Not all phases apply to all problems. Each phase has a **mode** that determines 
 | 4targeted: retrieval-targeted-waves | MUST | Per-survivor targeted retrieval; TARGETED_WAVE_LOG.md |
 | 5: method-registry | MUST | 8-section registry + Section 3 hash lock + experiment matrix + human approval |
 | 6: verification-routing | MUST | experiment-first (default) / theory-only / hybrid; writes VERIFICATION_ROUTING.json |
-| 6a: theory-derivation | ROUTED | theory-only/hybrid MUST; experiment-first optional auxiliary |
-| 6b: experiment-execution (toy) | ROUTED | theory-only SKIP; experiment-first/hybrid MUST; FAIL → KILL-or-PIVOT |
-| 6c: experiment-execution (full+bg) | ROUTED | theory-only SKIP; experiment-first/hybrid MUST; background dispatch + budget floor + s2 ladder |
+| 6a: theory-derivation | ROUTED | theory-only/hybrid MUST; experiment-first optional auxiliary; co-skill: dynamic-sandbox |
+| 6b: experiment-execution (toy) | ROUTED | theory-only SKIP; experiment-first/hybrid MUST; FAIL → KILL-or-PIVOT; co-skills: dynamic-sandbox, dynamic-tooling |
+| 6c: experiment-execution (full+bg) | ROUTED | theory-only SKIP; experiment-first/hybrid MUST; background dispatch + budget floor + s2 ladder; co-skills: dynamic-sandbox, dynamic-tooling |
 | 7: leakage-audit | MUST | Type I / Type IV; CRITICAL → Phase 5 callback |
 | 8: logic-verification | MUST | 20-category audit; zero FATAL/CRITICAL |
 | 9: invariant-check | MUST | Kernel-native INV-G1 content-hash check |
@@ -350,6 +353,10 @@ Not all phases apply to all problems. Each phase has a **mode** that determines 
 | 15: citation-audit | MUST | Existence / metadata / context + DOI + sentence-level support |
 | 15.5: publishability-score | MUST | Main-experiment-logic primary axis; submission tier |
 | 16: final assembly + cleanliness audit | MUST | Verdict completeness + completion truth + claim anchors + hygiene |
+
+**Co-skills and the two phasegraph keys that declare them (v1.8.1).** A phase node's `skill` may instead be a `skills` list: `skills[0]` is the primary skill and the remaining entries are co-skills, loaded with the same phase bundle (pointer-load). The single-string form stays legal, and a test pins `skills[0]` as the primary. Declared today: **6a → [theory-derivation, dynamic-sandbox]**; **6b / 6c → [experiment-execution, dynamic-sandbox, dynamic-tooling]** — matching the real consumers (`theory-derivation` Step 10, `experiment-execution`'s sandbox/tool steps). A co-skill adds **no DAG node**: the node count stays 26, and `ci_check`'s node-count check compares prose claims against the executable topology.
+
+`skill_scopes` declares a per-co-skill scope ruling keyed by skill path; `bundle.co_skill_block()` recites any matching ruling verbatim into every phase bundle that names that co-skill, so the boundary travels with the prompt instead of living only in prose. It carries one ruling today — the `dynamic-tooling` / `dep_gate` conflict, resolved by **scoping the skill, not loosening the gate**: a tool it authors is WORKSPACE SOURCE, not a new import root, so it is written under `src/` (or `experiments/`) and imported as a sibling module. See [`../meta-skills/dynamic-tooling/SKILL.md`](../meta-skills/dynamic-tooling/SKILL.md).
 
 ### Degradation Rules
 
@@ -488,7 +495,26 @@ The overall pipeline verdict = the **worst** verdict across all 26 nodes: `ERROR
 
 ## Loop-Back Integrity Registry (v5.2 — Loop-Back Registry, guards against "broken chains")
 
-**Field feedback**: whether a chain is broken must not rely on memory — it must rely on structure. This table is the **single authoritative list of all loop-backs** — every phase's FAIL/WARN exit, loop-back target, budget, and exhaustion exit must be registered here; any new phase or loop-back must update this table in sync, and the orchestrator checks against this table at every phase boundary (an off-table loop-back = contract violation).
+**Field feedback**: whether a chain is broken must not rely on memory — it must rely on structure. This table is the **single authoritative list of all loop-backs** — every phase's FAIL/WARN exit, loop-back target, budget, and exhaustion exit must be registered here, and any new phase or loop-back must update this table in sync. The table is the **contract definition**, not a statement of mechanical enforcement: the definition below is deliberately wider than what the kernel currently enforces.
+
+**Enforcement status — what the kernel actually enforces (Mode B)**:
+- **13 loop-backs are defined by this contract** — L1–L13, the full table below, one row per loop-back with its trigger, target, budget, and exhaustion exit. The definition is the spec; the kernel is built to it, not the reverse.
+- **13 are mechanically enforced by the kernel (Mode B)** — **L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13**, each declared as a top-level `loopback` or `loopback_alt` block on its phase node in `kernel/config/phasegraph.json`. For these the kernel evaluates a mechanical trigger, re-enters the declared target, counts rounds from the event log against the declared budget, and BLOCKS the boundary once the budget is exhausted (`loopback_exhausted`); it also records the decision in `results/KILL_DECISIONS.jsonl` and checks the REP-declared fallback. Blocks that declare a `condition` are gated on a mechanical predicate over workspace artifacts and the event log — L2 (FALSIFIED record), L4 (hash-lock mismatch), L6 (TIMEOUT/ERROR), L11 (kill-argument holds), L13 (three non-substantive review rounds) — which is what distinguishes them from the loop-backs that share their phase; blocks without one fire on the phase's FAIL/WARN verdict.
+- **Mode A enforces none of them mechanically.** A skills-only run has no kernel at all: all 13 hold by agent discipline, i.e. the agent reading this table — including L2/L4/L6/L11/L13, whose mechanical implementation is kernel-only and new. Nothing in Mode A fires, caps, or blocks a loop-back.
+
+**L11 is defined twice, and both definitions must stay.** The top-level `loopback_alt` block on phase 14 is the only one the engine fires (`_declared_loopbacks` reads `loopback_alt` blocks plus each phase's primary `loopback`). The **nested `ba` block inside L10 must also stay**: `rep.compile_rep` reads it to emit `REP.json`'s `fallbacks[14].ba`, and `rep.fallback_consumed` matches by phase, so a fired L11 finds its declared plan instead of being judged OFF-PLAN. Keeping only one of the two silently breaks either the REP declaration or the mechanical enforcement; a test pins the two blocks' `on`/`target`/`budget`/`shared` equal so they cannot drift.
+
+**L11's mechanical criterion** — the kill-argument *holds* iff the registered `.sciforge/verdicts/KILL_ARGUMENT.json` verdict is FAIL or WARN **and** at least one unresolved point is evidenced (`details.counts.still_unresolved >= 1`, or any `details.decomposed_points[].verdict == "still_unresolved"`). The second clause is not redundant: a FAIL/WARN verdict with no unresolved point anywhere contradicts the verdict mapping that produced it, so the artifact is internally inconsistent and the criterion is **undecidable rather than satisfied** — an unprovable kill is not a kill. An absent or unreadable artifact is likewise undecidable: the kernel emits `l11_kill_argument_undecidable`, does not fire, and does not block (a missing artifact is not a spent BA round). Verdict PASS / NOT_APPLICABLE / BLOCKED / ERROR does not fire — BLOCKED means "the paper did not compile" and ERROR means "the reviewer call failed", neither of which is a finding against the idea.
+
+**L11's exhaustion exit names the pool, not the trigger.** The reason code is `ba_exhausted`, not `l11_exhausted`, because the BA budget is one pool shared globally by L7, L9 and L11 — whichever trigger spends it, that is the code a reader sees. If `RUN_BUDGET.json` carries no readable `ba_rounds_used`/`ba_rounds_max`, the shared budget cannot be evaluated at all: the loop-back does not fire and the run is not blocked.
+
+**Disclosed gaps in the Mode B enforcement** (recorded so the enforcement above is not read as more complete than it is):
+- **L2's exhaustion needs a machine-readable candidate pool.** If neither `IDEA_DAG.json` nor `IDEA_CANDIDATES.md` exists, the kernel cannot count "all candidates eliminated": it records the elimination, reports `pool.readable: false`, and does **not** block. It will not fabricate an exhaustion it cannot prove.
+- **L6's detection has a ceiling.** A host that reports a TIMEOUT as an ordinary FAIL, with no TIMEOUT/ERROR status word in `RESULT.json`, is not classified as L6 — it falls through to L5. The reliable signal is the host adapter's `host_timeout:<pid>` reason_code.
+- **L4 compares but does not re-lock.** Rebuilding the method registry is the host's work; the kernel only loops back to Phase 5 and BLOCKs once the 3-round budget is spent.
+- **L4's comparison is itself new.** The phase-5 `hash` gate and `gate_all.py`'s registry_hash gate check only that the lock file is 64-hex, so post-lock drift was structurally undetectable before this — which is why L4 only became enforceable now.
+
+An **off-table loop-back is a contract violation in both modes**. The mechanical Mode B check is the REP fallback declared at phase 1 (`rep.py`): an off-plan loop-back is recorded as `rep_fallback: FAIL` in the event log rather than blocking the transition (see the guarantee matrix).
 
 | # | Trigger point | Trigger condition | Loop-back target | Action | Budget | Exhaustion exit |
 |---|--------|---------|---------|------|------|---------|
@@ -586,11 +612,11 @@ Only the human user can waive a failure past attempt 3; the orchestrator never s
 - **3-round fallback limit is hard.** Do not exceed 3 rounds on the same failure type. If exhausted, BLOCK + surface to human.
 - **The orchestrator never executes research.** It delegates to the corresponding skill. Do not inline derivation / verification / writing logic into this orchestrator.
 - **Theory-only verification path.** When `verification_type=theory-only` (pure theory, no src/experiment):
-  - Phase 5 (method-registry) → Phase 6a (theory-derivation with `engine=manual`) → Phase 6b/6c (SKIP) → Phase 7 (Type IV = NOT_APPLICABLE) → Phase 8 (logic-verification)
+  - Phase 5 (method-registry) → Phase 6a (theory-derivation with `engine=manual`, co-skill /dynamic-sandbox) → Phase 6b/6c (SKIP) → Phase 7 (Type IV = NOT_APPLICABLE) → Phase 8 (logic-verification)
   - Phase 10 (result-to-claim): qualitative fidelity is the expected norm for theory-only problems
   - The derivation output is marked `[not machine-verified]` and the claim strength is adjusted accordingly
 - **Experiment execution path (v2.0).** When `verification_type` is NOT `theory-only`:
-  - Phase 6a (theory-derivation) → Phase 6b (toy experiment) → Phase 6c (full experiment, **background dispatch mandatory**) → Phase 7+ (pipeline continues, experiment runs async)
+  - Phase 6a (theory-derivation, co-skill /dynamic-sandbox) → Phase 6b (toy experiment, co-skills /dynamic-sandbox + /dynamic-tooling) → Phase 6c (full experiment, co-skills /dynamic-sandbox + /dynamic-tooling, **background dispatch mandatory**) → Phase 7+ (pipeline continues, experiment runs async)
   - **Toy dispatch rule (v2.1)**: estimate toy wall-clock first. `≤ 5 min` → run foreground. `> 5 min` → dispatch to background as `toy_bg` (same dispatch protocol as full), continue pipeline. The toy gate verdict (PASS/FAIL from `RESULT.json`) is read **at the Phase 6c dispatch boundary** — if `toy_bg` is still running when the pipeline reaches 6c, the orchestrator **skips 6c** (no full experiment dispatched yet) and continues with Phase 7+ for non-experiment work; the toy verdict is re-checked at Phase 10 alongside other live background jobs. Never busy-wait at 6c for `toy_bg`.
   - Toy experiment FAIL → **kill the idea** (BLOCKED, do not proceed to full experiment). This holds whether toy ran foreground or background.
   - Full experiment dispatched to background → pipeline continues with Phase 7-16 while experiment runs
@@ -629,8 +655,10 @@ Only the human user can waive a failure past attempt 3; the orchestrator never s
 - [`../meta-skills/universal-retrieval/SKILL.md`](../../meta-skills/universal-retrieval/SKILL.md) — Phase 4
 - [`../meta-skills/unified-plotting/SKILL.md`](../../meta-skills/unified-plotting/SKILL.md) — Phase 11
 - [`../support/method-registry/SKILL.md`](../../support/method-registry/SKILL.md) — Phase 5
-- [`../support/theory-derivation/SKILL.md`](../../support/theory-derivation/SKILL.md) — Phase 6
+- [`../support/theory-derivation/SKILL.md`](../../support/theory-derivation/SKILL.md) — Phase 6a
 - [`../support/experiment-execution/SKILL.md`](../../support/experiment-execution/SKILL.md) — Phase 6b (toy) + Phase 6c (full+background) [v2.0]
+- [`../meta-skills/dynamic-sandbox/SKILL.md`](../../meta-skills/dynamic-sandbox/SKILL.md) — co-skill on Phase 6a/6b/6c
+- [`../meta-skills/dynamic-tooling/SKILL.md`](../../meta-skills/dynamic-tooling/SKILL.md) — co-skill on Phase 6b/6c; authored tools land under `src/` (or `experiments/`), never `tools/`
 - [`../shared-references/s2-protocol.md`](../../shared-references/s2-protocol.md) — ScientistTwo parity layer: ladder / ablation / rebuttal+meta-review / calibration / audit [v1.7.0]
 - [`../support/experiment-ladder/SKILL.md`](../../support/experiment-ladder/SKILL.md) — Phase 6b/6c subset→full ladder + 3-state Critic (writes S2_LADDER.json) [v1.7.0]
 - [`../support/ablation-planner/SKILL.md`](../../support/ablation-planner/SKILL.md) — Phase 10 5–6 ablation plans + AblCritic (writes ABLATION_LEDGER.json) [v1.7.0]
