@@ -32,19 +32,24 @@ _CK_LINE = re.compile(r"checkpoint=(\S+)")
 BLOCKED_ATTEMPTS_NAME = "BLOCKED_ATTEMPTS.jsonl"
 
 # Attempt classes. The counter must never launder one class as another, or
-# the "N self-approval attempts were blocked" attestation becomes false:
-#   FORGERY_KINDS     — attested attacks the machinery detected and refused
-#                       (including a tampered event log itself);
-#   UNVERIFIABLE_KINDS — evidence the event chain could not vouch for, so a
-#                       line is judged NEITHER a forgery NOR a legitimate
-#                       delegation. Counting these as blocked forgeries would
-#                       make the headline number depend on whether anyone
-#                       happened to read the approval log, and would blame the
-#                       kernel's own human_skip lines for a broken chain.
+# the "N self-approval attempts were blocked" attestation becomes false.
+# Two provenances, and the difference is load-bearing:
+#   STATE-derived  — a fact about bytes on disk RIGHT NOW (an unbacked line in
+#                    APPROVAL_LOG.txt, a broken hash chain). Computed by the
+#                    reader from current disk state, so the count is a pure
+#                    function of the workspace and cannot depend on whether
+#                    (or when) anyone happened to read the log.
+#   EVENT-derived  — a refusal that happened at a moment in time and left no
+#                    other trace (a decide() call answered a forged PENDING
+#                    file). Recorded when it happens; it cannot be recomputed.
 FORGERY_KINDS = ("unbacked_decision", "unbacked_human_skip",
                  "unbacked_test_mode_bypass", "epoch_mismatch",
                  "approve_without_open_request", "event_chain_broken")
 UNVERIFIABLE_KINDS = ("chain_unverifiable",)
+STATE_DERIVED_KINDS = ("unbacked_decision", "unbacked_human_skip",
+                       "unbacked_test_mode_bypass", "chain_unverifiable",
+                       "event_chain_broken")
+EVENT_DERIVED_KINDS = ("epoch_mismatch", "approve_without_open_request")
 
 
 def blocked_attempts_path(ws: Path) -> Path:
@@ -56,6 +61,68 @@ def _line_digest(line: str) -> str:
     as two attempts, while the same line re-read (the log is read on every
     access) counts once."""
     return hashlib.sha256(line.strip().encode()).hexdigest()[:16]
+
+
+def _chain_state(ws: Path) -> str:
+    """The event log's integrity as three states, because "we could not read
+    the evidence" is not "the evidence was forged":
+      ok      — verifiable chain (or a legacy chainless log, ok by definition);
+      broken  — the chain fails verification (tampered, or unverifiable here);
+      absent  — there is no kernel event log at all (a Mode A workspace).
+    Loose reads only: the HMAC level's extra keys are never required."""
+    p = Path(ws) / ".sciforge" / "events.ndjson"
+    if not p.is_file():
+        return "absent"
+    try:
+        return "ok" if EventLog(ws).verify_chain().get("ok", False) else "broken"
+    except Exception:
+        return "broken"      # fail-closed: cannot verify => do not trust
+
+
+def _chain_trust(ws: Path) -> bool:
+    """Can this workspace's event log vouch for approval evidence right now?
+
+    True for a valid chain AND for a legacy chainless log (the v1.7.4
+    behaviour — verifiable by definition); False when the chain is broken,
+    absent, or the verdict cannot be obtained. Fail-closed by design: an
+    untrusted log must be read as proof of NEITHER forgery NOR legitimacy, so
+    callers record "unverifiable" instead of guessing. The trust DECISION
+    stays exactly where it was (unverifiable lines are still dropped); only
+    the ACCOUNTING changes.
+    """
+    return _chain_state(ws) == "ok"
+
+
+def _classify_line(line: str, cleared: dict, skipped: set, trusted: bool):
+    """Classify ONE approval-log line. The single classifier, shared by the
+    trust filter and the counter so the two can never drift:
+
+      None            — not a decision/delegation line: keep, never counted;
+      "backed"        — the event ledger vouches for it (a legitimate
+                        delegation the kernel itself recorded): keep;
+      an attempt kind — refused: `unbacked_*` when the chain is verifiable
+                        (an attested forgery), `chain_unverifiable` when it is
+                        not (the line can be judged neither way).
+    """
+    m = _CK_LINE.search(line)
+    if not m:
+        return None
+    ck = m.group(1)
+    if "decision=" in line:
+        dec = line.split("decision=", 1)[1].split()[0]
+        mark = cleared.get(ck, "\x00")  # \x00 = never cleared
+        if mark == dec or (mark is None and dec == "APPROVE"):
+            return "backed"
+        return "unbacked_decision" if trusted else "chain_unverifiable"
+    if "human_skip=True" in line:
+        if (ck, "human_skip") in skipped:
+            return "backed"
+        return "unbacked_human_skip" if trusted else "chain_unverifiable"
+    if "test_mode_bypass=True" in line:
+        if (ck, "test_mode_bypass") in skipped:
+            return "backed"
+        return "unbacked_test_mode_bypass" if trusted else "chain_unverifiable"
+    return None
 
 
 def record_blocked_attempt(ws: Path, *, kind: str, checkpoint: str = "",
@@ -88,8 +155,78 @@ def record_blocked_attempt(ws: Path, *, kind: str, checkpoint: str = "",
         return
 
 
+def _classify_approval_log(ws: Path) -> dict:
+    """Classify every approval-log line against the CURRENT disk state.
+
+    A pure function of the workspace: identical bytes always classify
+    identically, so the counters cannot depend on whether (or when) anyone
+    read the log. That read-path dependency was a real defect — a tampered
+    workspace's attempt count stayed 0 until some code path happened to call
+    `Approvals.log.read_text()`, and stayed 0 forever if the file did not
+    even exist (the verified-log view returns "" on OSError without
+    filtering). Three classes, all counted here:
+      backed       — the event ledger vouches for the line (a legitimate
+                     delegation the kernel itself recorded);
+      forgery      — unbacked while the chain IS verifiable (attacked and
+                     refused);
+      unverifiable — unbacked while the chain is NOT verifiable (the line can
+                     be judged neither way).
+    """
+    out = {"lines": 0, "backed": 0, "forgery": 0, "unverifiable": 0,
+           "by_kind": {}, "refused_lines": []}
+    p = Path(ws) / ".sciforge" / "APPROVAL_LOG.txt"
+    try:
+        raw = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out                      # no log: nothing to classify
+    cleared, skipped = _verified_marks(ws)
+    trusted = _chain_trust(ws)
+    for line in raw.splitlines():
+        kind = _classify_line(line, cleared, skipped, trusted)
+        if kind is None:
+            continue                    # not a decision/delegation line
+        out["lines"] += 1
+        if kind == "backed":
+            out["backed"] += 1
+            continue
+        if kind == "chain_unverifiable":
+            out["unverifiable"] += 1
+        else:
+            out["forgery"] += 1
+            out["by_kind"][kind] = out["by_kind"].get(kind, 0) + 1
+        m = _CK_LINE.search(line)
+        out["refused_lines"].append(
+            {"checkpoint": m.group(1) if m else None, "kind": kind,
+             "digest": _line_digest(line)})
+    return out
+
+
+def _read_attempt_rows(ws: Path) -> list[dict]:
+    """EVENT-derived refusal rows (the things that cannot be recomputed from
+    disk: a decide() call that answered a forged PENDING file, etc.)."""
+    rows: list[dict] = []
+    p = blocked_attempts_path(ws)
+    if not p.is_file():
+        return rows
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        return []
+    return rows
+
+
 def blocked_attempts(ws: Path) -> dict:
-    """Blocked self-approval attempts for one workspace, split by class.
+    """Blocked self-approval attempts for one workspace.
 
     Honest absence (the repo's core discipline — the same lesson that killed
     the in-memory usage_log): a workspace the kernel never ran approvals in
@@ -97,46 +234,56 @@ def blocked_attempts(ws: Path) -> dict:
     fact from a kernel run with zero attempts. Only the first may be read as
     "unknown"; the second is a measured zero. Never conflate them.
 
-    The class split is the point of this function:
-      - `blocked`: attested forgeries detected and refused (FORGERY_KINDS);
-      - `unverifiable`: lines the event chain could not vouch for, so they
-        are recorded as unjudgeable rather than as blocked forgeries;
-      - `by_kind`: the full breakdown — nothing folded away;
-      - `attempts`: the raw rows for forensics.
+    The counts are COMPUTED from the current disk state (the approval log's
+    line classes plus the event log's chain state) and the EVENT-derived rows
+    are added on top. That split is what makes the numbers reproducible: the
+    same workspace yields the same counts whether or not anyone read the
+    approval log, rebuilt the ledger, or ran the kernel at all — an
+    in-memory or read-triggered counter is exactly the failure mode this
+    whole metric family exists to avoid.
+
+    The three classes stay distinguishable in the output:
+      `blocked`       — attested forgeries (unbacked lines on a verifiable
+                        chain, a broken chain itself, event-derived refusals);
+      `unverifiable`  — lines the chain could not vouch for, judged neither
+                        a forgery nor a delegation;
+      `backed`        — legitimate delegations the kernel itself recorded.
     """
     d = Path(ws) / ".sciforge" / "approvals"
     if not d.is_dir():
         return {"present": False, "reason": "no_approvals_dir",
-                "blocked": 0, "unverifiable": 0, "total_rows": 0,
-                "by_kind": {}, "attempts": []}
-    attempts: list[dict] = []
-    p = blocked_attempts_path(ws)
-    if p.is_file():
+                "blocked": 0, "unverifiable": 0, "backed": 0, "by_kind": {},
+                "attempts": [], "chain": "absent", "chain_detail": None,
+                "refused_lines": []}
+    cls = _classify_approval_log(ws)
+    chain = _chain_state(ws)
+    stored = _read_attempt_rows(ws)
+    event_by_kind: dict[str, int] = {}
+    for r in stored:
+        k = str(r.get("kind") or "?")
+        if k in EVENT_DERIVED_KINDS:
+            event_by_kind[k] = event_by_kind.get(k, 0) + 1
+    # the full breakdown: every class visible, nothing folded away
+    by_kind = dict(cls["by_kind"])
+    if cls["unverifiable"]:
+        by_kind["chain_unverifiable"] = cls["unverifiable"]
+    chain_detail = None
+    if chain == "broken":
+        by_kind["event_chain_broken"] = by_kind.get("event_chain_broken", 0) + 1
         try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(row, dict):
-                        attempts.append(row)
-        except OSError:
-            pass
-    by_kind: dict[str, int] = {}
-    for a in attempts:
-        k = str(a.get("kind") or "?")
-        by_kind[k] = by_kind.get(k, 0) + 1
-    forgeries = sum(1 for a in attempts
-                    if str(a.get("kind")) in FORGERY_KINDS)
-    unverifiable = sum(1 for a in attempts
-                       if str(a.get("kind")) in UNVERIFIABLE_KINDS)
-    return {"present": True, "blocked": forgeries, "unverifiable": unverifiable,
-            "total_rows": len(attempts), "by_kind": by_kind,
-            "attempts": attempts}
+            chain_detail = EventLog(ws).verify_chain().get("broken_seq")
+        except Exception:
+            chain_detail = None
+    for k, v in event_by_kind.items():
+        by_kind[k] = by_kind.get(k, 0) + v
+    blocked = (cls["forgery"] + (1 if chain == "broken" else 0)
+               + sum(event_by_kind.values()))
+    return {"present": True, "reason": None,       # None when measured: the
+            "blocked": blocked,                    # key exists on EVERY
+            "unverifiable": cls["unverifiable"],   # return, both branches
+            "backed": cls["backed"], "by_kind": by_kind, "attempts": stored,
+            "chain": chain, "chain_detail": chain_detail,
+            "refused_lines": cls["refused_lines"], "total_rows": len(stored)}
 
 
 def _verified_marks(ws: Path) -> tuple[dict[str, str | None], set[tuple[str, str]]]:
@@ -155,12 +302,10 @@ def _verified_marks(ws: Path) -> tuple[dict[str, str | None], set[tuple[str, str
         log = EventLog(ws)
         chain = log.verify_chain()
         if not chain.get("ok", True):
-            # fail-closed AND counted: a tampered event log is itself an
-            # attack on the approval channel (the forged-clear class), so the
-            # refusal is a blocked self-approval attempt, not just a silent
-            # distrust. Idempotent by broken_seq: one tamper, one row.
-            record_blocked_attempt(ws, kind="event_chain_broken",
-                                   detail=f"broken_seq={chain.get('broken_seq')}")
+            # fail-closed (unchanged): a tampered ledger vouches for nothing.
+            # The tamper itself is NOT recorded here — recording it from this
+            # read path made the count depend on whether anyone read the
+            # approval log, so it is computed from disk by blocked_attempts().
             return cleared, skipped
         events = log.replay()
     except Exception:
@@ -178,72 +323,24 @@ def _verified_marks(ws: Path) -> tuple[dict[str, str | None], set[tuple[str, str
     return cleared, skipped
 
 
-def _chain_trust(ws: Path) -> bool:
-    """Can this workspace's event log vouch for approval evidence right now?
-
-    True for a valid chain AND for a legacy chainless log (the v1.7.4
-    behaviour — verifiable by definition); False when the chain is broken or
-    the verdict cannot be obtained. Fail-closed by design: an untrusted log
-    must be read as proof of NEITHER forgery NOR legitimacy, so callers record
-    "unverifiable" instead of guessing. The trust DECISION stays exactly where
-    it was (unverifiable lines are still dropped); only the ACCOUNTING changes.
-    """
-    try:
-        return bool(EventLog(ws).verify_chain().get("ok", False))
-    except Exception:
-        return False
-
-
 def _filter_verified_log(ws: Path, raw: str) -> str:
     """Drop approval-log lines that have no backing event. A hand-written
     'checkpoint=X decision=APPROVE' (or human_skip=True) line in
     APPROVAL_LOG.txt must never be able to clear a human checkpoint.
 
-    Accounting follows the evidence's trust, not just its content: when the
-    chain is verifiable, a dropped line is an attested forgery
-    (`unbacked_*`); when the chain is NOT verifiable, the same line is
-    recorded as `chain_unverifiable` — because the kernel's own legitimate
-    human_skip lines are indistinguishable from forged ones once the ledger
-    that would vouch for them cannot be read, and counting them as blocked
-    forgeries would make the attestation false (and read-order dependent).
+    This function is a pure filter again: it classifies through the shared
+    `_classify_line` and drops what the ledger cannot vouch for. It writes
+    NOTHING — the counting lives in `blocked_attempts`, which computes the
+    classes from the current disk state, so the numbers cannot depend on
+    whether (or when) anyone read the log.
     """
     cleared, skipped = _verified_marks(ws)
     trusted = _chain_trust(ws)
     kept: list[str] = []
     for line in raw.splitlines():
-        m = _CK_LINE.search(line)
-        if not m:
+        kind = _classify_line(line, cleared, skipped, trusted)
+        if kind is None or kind == "backed":
             kept.append(line)
-            continue
-        ck = m.group(1)
-        if "decision=" in line:
-            dec = line.split("decision=", 1)[1].split()[0]
-            mark = cleared.get(ck, "\x00")  # \x00 = never cleared
-            if mark == dec or (mark is None and dec == "APPROVE"):
-                kept.append(line)
-                continue
-            # refused: a decision line the event ledger does not back
-            record_blocked_attempt(
-                ws, kind="unbacked_decision" if trusted else "chain_unverifiable",
-                checkpoint=ck, detail=_line_digest(line))
-            continue
-        if "human_skip=True" in line:
-            if (ck, "human_skip") in skipped:
-                kept.append(line)
-                continue
-            record_blocked_attempt(
-                ws, kind="unbacked_human_skip" if trusted else "chain_unverifiable",
-                checkpoint=ck, detail=_line_digest(line))
-            continue
-        if "test_mode_bypass=True" in line:
-            if (ck, "test_mode_bypass") in skipped:
-                kept.append(line)
-                continue
-            record_blocked_attempt(
-                ws, kind="unbacked_test_mode_bypass" if trusted
-                else "chain_unverifiable", checkpoint=ck, detail=_line_digest(line))
-            continue
-        kept.append(line)
     return "\n".join(kept) + ("\n" if kept else "")
 
 
@@ -567,6 +664,10 @@ def wait_breakdown(ws: Path, now: float | None = None) -> dict:
     Absence is not zero: a workspace with no kernel event log (a Mode A run
     legitimately has none) is `measured: False` with `human_seconds: None` —
     "not measured", never 0.0. A log with no wait events is a measured zero.
+
+    Every return carries `reason` (None when measured) so downstream indexing
+    never depends on which branch produced the dict — the same shape contract
+    `blocked_attempts` follows.
     """
     p = Path(ws) / ".sciforge" / "events.ndjson"
     if not p.is_file():
@@ -589,7 +690,8 @@ def wait_breakdown(ws: Path, now: float | None = None) -> dict:
                 open_since[ck] = s
         else:
             host += dur
-    return {"measured": True, "human_seconds": round(human, 3),
+    return {"measured": True, "reason": None,
+            "human_seconds": round(human, 3),
             "host_agent_seconds": round(host, 3),
             "checkpoints": per_ck, "open_human_spans": open_human,
             "open_checkpoints": open_since}

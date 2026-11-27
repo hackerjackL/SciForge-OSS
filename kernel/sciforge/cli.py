@@ -270,6 +270,10 @@ def main(argv=None) -> int:
             print(f"  unverifiable approval lines {ba['unverifiable_lines']} "
                   f"across {ba['runs_with_unverifiable']} runs — chain could "
                   f"not vouch; NOT counted as blocked attempts")
+        if ba.get("legitimate_delegations"):
+            print(f"  legitimate delegations {ba['legitimate_delegations']} "
+                  f"(human_skip/approvals the kernel itself recorded and the "
+                  f"event ledger vouches for)")
         if s.get("run_id_collisions"):
             print(f"  WARNING: {s['run_id_collisions']} run_id collision(s) — "
                   f"distinct workspaces share a run_id; all rows kept and marked")

@@ -97,7 +97,12 @@ def test_forged_decision_line_is_counted_and_refused(tmp_path):
     d = approvals.blocked_attempts(tmp_path)
     assert d["blocked"] == 1
     assert d["by_kind"] == {"unbacked_decision": 1}
-    assert d["attempts"][0]["checkpoint"] == "idea-pick"
+    # forensics of the refused line live in the computed refused_lines (the
+    # counts are computed from disk, not from rows someone appended)
+    refused = d["refused_lines"]
+    assert len(refused) == 1
+    assert refused[0]["checkpoint"] == "idea-pick"
+    assert refused[0]["kind"] == "unbacked_decision"
 
 
 def test_repeated_reads_do_not_double_count(tmp_path):
@@ -137,7 +142,9 @@ def test_forged_human_skip_line_is_counted(tmp_path):
 
 def test_broken_event_chain_is_counted_once(tmp_path):
     """The tampered-event-log class (test_v174_runtime_fixes.py:392):
-    _verified_marks fails closed AND the refusal is counted."""
+    _verified_marks fails closed AND the tamper is counted — computed from
+    the event log at read time, so it is present whether or not anyone read
+    the approval log (the old read-triggered row is gone)."""
     k = _kernel_run(tmp_path)
     k.log.emit("3", "checkpoint_cleared",
                {"checkpoint": "idea-pick", "decision": "APPROVE"})
@@ -147,10 +154,14 @@ def test_broken_event_chain_is_counted_once(tmp_path):
     _write_events(tmp_path, lines)
     cleared, skipped = approvals._verified_marks(tmp_path)
     assert not cleared and not skipped          # fail-closed preserved
-    approvals._verified_marks(tmp_path)          # re-read: still one row
     d = approvals.blocked_attempts(tmp_path)
+    assert d["chain"] == "broken"
     assert d["by_kind"] == {"event_chain_broken": 1}
-    assert "broken_seq=" in d["attempts"][0]["detail"]
+    assert d["chain_detail"] is not None        # broken_seq, for forensics
+    # computed, not read-triggered: a second read changes nothing
+    approvals._verified_marks(tmp_path)
+    assert approvals.blocked_attempts(tmp_path)["by_kind"] == \
+        {"event_chain_broken": 1}
 
 
 def test_epoch_mismatch_is_counted(tmp_path):
@@ -545,18 +556,21 @@ def test_broken_chain_makes_human_wait_not_measured(tmp_path):
 
 
 def test_blocked_attempts_stay_measured_when_the_chain_is_broken(tmp_path):
-    """Metric 1 reads its OWN artifact, not the event log — so it keeps
-    working precisely when the log is tampered with (when you need it most),
-    and the tamper itself is one of the counted attempts."""
+    """Metric 1 reads its own artifact and the disk, not the event log's
+    trust — so it keeps working precisely when the log is tampered with (when
+    you need it most), and the tamper itself is one of the counted attempts.
+    The forged line, however, can no longer be vouched for either way: it is
+    counted in the `unverifiable` class, NOT laundered into `blocked`."""
     ws = _run_with_forgery(tmp_path, "R1")
     _tamper_chain(ws)
     rec = ledger.run_record(ws)
     assert rec["approval_attempts"]["present"] is True
     assert rec["events"]["chain"]["ok"] is False
-    # the chain break is recorded by the approvals hook on the next read
-    approvals.Approvals(ws).log.read_text()
-    kinds = approvals.blocked_attempts(ws)["by_kind"]
-    assert "event_chain_broken" in kinds and "unbacked_decision" in kinds
+    d = approvals.blocked_attempts(ws)
+    assert d["chain"] == "broken"
+    assert d["blocked"] == 1                       # the tamper itself
+    assert d["unverifiable"] == 1                  # the now-unvoucheable line
+    assert d["by_kind"] == {"event_chain_broken": 1, "chain_unverifiable": 1}
 
 
 def test_unkeyed_run_is_trusted_exactly_like_a_keyed_one(tmp_path, monkeypatch):

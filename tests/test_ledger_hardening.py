@@ -221,36 +221,69 @@ def test_broken_chain_records_unverifiable_not_forgery(tmp_path):
     assert "unbacked_human_skip" not in d["by_kind"]    # never laundered
 
 
-def test_forgery_count_does_not_depend_on_read_order(tmp_path):
-    """The old behaviour made the number depend on WHO read the log and WHEN
-    (a healthy read attested the forgery; a later broken read re-attested the
-    kernel's own lines). The forgery class must be stable across both."""
+def test_counts_are_pure_functions_of_disk_state(tmp_path):
+    """The defect this replaces: the chain-break count used to be written by
+    `_verified_marks` on an approval-log READ, so a tampered workspace stayed
+    at blocked 0 until some code path happened to read the log — and stayed 0
+    forever when no APPROVAL_LOG.txt existed at all. The counts are now
+    computed from disk, so the same bytes give the same numbers no matter who
+    read what, when, or whether anything ran at all."""
     ws = _human_skip_run(tmp_path / "R1")
     with open(ws / ".sciforge" / "APPROVAL_LOG.txt", "a", encoding="utf-8") as f:
         f.write("2026-01-01T00:00:00Z checkpoint=idea-pick decision=APPROVE "
                 "by=attacker\n")
-    healthy = approvals.blocked_attempts(approvals.Approvals(ws).log.read_text()
-                                         and ws)      # read while healthy
-    assert healthy["blocked"] == 1 and healthy["unverifiable"] == 0
+    # (1) before ANY read of the approval log
+    before = approvals.blocked_attempts(ws)
+    assert before["blocked"] == 1                       # the forged line
+    assert before["by_kind"] == {"unbacked_decision": 1}
+    assert before["backed"] == 2                        # the two delegations
+    assert before["unverifiable"] == 0
+    # (2) after reads — identical (no rows are written for line classes)
+    approvals.Approvals(ws).log.read_text()
+    approvals.Approvals(ws).log.read_text()
+    assert approvals.blocked_attempts(ws) == before
+    # (3) after the chain breaks — the numbers move with the DISK, not with
+    #     the read history
     lines = _read_events(ws)
     with open(_events_path(ws), "a", encoding="utf-8") as f:
         f.write(json.dumps({"seq": len(lines) + 1, "ts": 999.0, "phase": "3",
                             "kind": "checkpoint_cleared",
                             "payload": {"checkpoint": "idea-pick"}}) + "\n")
-    approvals.Approvals(ws).log.read_text()             # read while broken
     after = approvals.blocked_attempts(ws)
-    # the forgery attestation is stable: 1 attested forgery + 1 attested
-    # chain tamper, and it did NOT grow just because the log was re-read
-    assert after["blocked"] == 2
-    assert after["by_kind"]["unbacked_decision"] == 1
-    assert after["by_kind"]["event_chain_broken"] == 1
-    # 3 unverifiable lines: the two human_skip delegations PLUS the forged
-    # decision line, which the broken read can no longer vouch for either
-    # (it keeps its original forgery row; the second class is additive, and
-    # the headline `blocked` number is what must stay stable — it does)
-    assert after["unverifiable"] == 3
-    assert after["by_kind"]["chain_unverifiable"] == 3
-    assert "unbacked_human_skip" not in after["by_kind"]   # never laundered
+    assert after["blocked"] == 1                        # the tamper itself
+    assert after["unverifiable"] == 3                   # 2 skips + the forged line
+    assert after["backed"] == 0                         # nothing is vouched now
+    assert after["by_kind"] == {"event_chain_broken": 1, "chain_unverifiable": 3}
+    # (4) and a workspace with NO approval log still counts the tamper
+    ws2 = _human_skip_run(tmp_path / "R2")
+    (ws2 / ".sciforge" / "APPROVAL_LOG.txt").unlink()
+    lines2 = _read_events(ws2)
+    with open(_events_path(ws2), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"seq": len(lines2) + 1, "ts": 999.0, "phase": "3",
+                            "kind": "checkpoint_cleared",
+                            "payload": {"checkpoint": "idea-pick"}}) + "\n")
+    d2 = approvals.blocked_attempts(ws2)
+    assert d2["blocked"] == 1 and d2["chain"] == "broken"
+    assert d2["by_kind"] == {"event_chain_broken": 1}
+
+
+def test_tampered_workspace_counts_without_any_kernel_run(tmp_path):
+    """The strongest form: no step(), no recover(), no read — just the bytes.
+    A tampered event log is counted as a blocked attempt by construction."""
+    ws = _human_skip_run(tmp_path / "R1")
+    lines = _read_events(ws)
+    with open(_events_path(ws), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"seq": len(lines) + 1, "ts": 999.0, "phase": "3",
+                            "kind": "checkpoint_cleared",
+                            "payload": {"checkpoint": "idea-pick"}}) + "\n")
+    # a fresh reader over the untouched bytes — nothing else has run
+    d = approvals.blocked_attempts(ws)
+    assert d["present"] is True and d["blocked"] == 1
+    assert d["chain_detail"] is not None
+    # and the ledger aggregate agrees without anyone reading the log
+    s = ledger.summarize([ledger.run_record(ws)])["blocked_self_approval"]
+    assert s["attempts_total"] == 1
+    assert s["unverifiable_lines"] == 2
 
 
 def test_summary_splits_blocked_from_unverifiable(tmp_path):

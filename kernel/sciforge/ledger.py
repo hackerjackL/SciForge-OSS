@@ -148,13 +148,15 @@ def _approval_attempt_facts(ws: Path) -> dict:
             return {"present": False, "reason": "approvals_module_unavailable",
                     "blocked": 0, "by_kind": {}, "last_ts": None}
     d = blocked_attempts(ws)
-    att = d.get("attempts") or []
     return {"present": bool(d.get("present")), "reason": d.get("reason"),
             "blocked": int(d.get("blocked") or 0),
             "unverifiable": int(d.get("unverifiable") or 0),
+            "backed": int(d.get("backed") or 0),
             "total_rows": int(d.get("total_rows") or 0),
+            "chain": d.get("chain"),
             "by_kind": d.get("by_kind") or {},
-            "last_ts": max((a.get("ts") or 0.0) for a in att) if att else None}
+            "last_ts": max((a.get("ts") or 0.0) for a in d.get("attempts") or [])
+                       if d.get("attempts") else None}
 
 
 def _wait_facts(ws: Path, events: dict | None = None) -> dict:
@@ -171,8 +173,13 @@ def _wait_facts(ws: Path, events: dict | None = None) -> dict:
     A broken (or unverifiable) hash chain makes the wait spans untrustworthy
     — a forged checkpoint_cleared could shorten a human's apparent
     turnaround — so the metric is NOT MEASURED there, same fail-closed rule
-    as the per-gate tally. Unkeyed logs are trusted (keyed=false is a level,
-    not a break); legacy chainless logs verify ok and stay trusted.
+    as the per-gate tally, and with the SAME three-state reason word
+    (`_event_trust_reason`): "no key in this process" must never be reported
+    as "the chain was broken". Unkeyed logs are trusted (keyed=false is a
+    level, not a break); legacy chainless logs verify ok and stay trusted.
+
+    Every return carries `reason` (None when measured), so downstream
+    indexing never depends on which branch produced the dict.
     """
     try:
         from .approvals import wait_breakdown
@@ -190,9 +197,7 @@ def _wait_facts(ws: Path, events: dict | None = None) -> dict:
                 "checkpoints": {}, "open_human_spans": 0, "open_checkpoints": {}}
     chain = events.get("chain")
     if not (chain and (chain.get("ok") or chain.get("legacy"))):
-        return {"measured": False,
-                "reason": "event_chain_broken" if chain is not None
-                          else "chain_unverified",
+        return {"measured": False, "reason": _event_trust_reason(chain),
                 "human_seconds": None, "host_agent_seconds": None,
                 "checkpoints": {}, "open_human_spans": 0, "open_checkpoints": {}}
     horizon = events.get("last_ts")
@@ -294,17 +299,20 @@ def _event_facts(ws: Path) -> dict:
     if chain_ok:
         out["gates_by_name"] = gates_by_name
     else:
-        out["gates_by_name_reason"] = _gate_trust_reason(chain)
+        out["gates_by_name_reason"] = _event_trust_reason(chain)
     return out
 
 
-def _gate_trust_reason(chain: dict | None) -> str:
-    """Why the per-gate tally is NOT MEASURED — two very different causes that
-    must not share one word: a broken/tampered chain ("the evidence was
-    forged or broken") versus a keyed log this process holds no key for ("we
-    could not read the evidence at all"). Fail-closed either way; only the
-    wording changes. Loose reads throughout: the key fields belong to the
-    HMAC integrity level and their absence is never assumed."""
+def _event_trust_reason(chain: dict | None) -> str:
+    """Why evidence from an event log is NOT MEASURED — the causes must not
+    share one word: a broken/tampered chain ("the evidence was forged or
+    broken"), a keyed log this process holds no key for ("we could not read
+    the evidence at all"), or a verdict that never ran. Fail-closed either
+    way; only the wording changes. Loose reads throughout: the key fields
+    belong to the HMAC integrity level and their absence is never assumed.
+    Shared by the per-gate tally and the human-wait metric so the two can
+    never disagree about the same run (they did: one said
+    event_key_unavailable while the other said event_chain_broken)."""
     if chain is None:
         return "chain_unverified"
     if chain.get("log_keyed") and not chain.get("keyed"):
@@ -512,12 +520,17 @@ def summarize(rows: list[dict]) -> dict:
       detected and refused. `runs_measured` counts runs whose approvals
       directory exists (every kernel run creates one); `attempts_total: 0`
       with `runs_measured: 0` means NOT MEASURED, with `runs_measured > 0`
-      it is a measured zero. `unverifiable_lines` is the separate class the
-      attestation must not launder: approval-log lines an unverifiable event
-      chain could not judge — counted, never added to `attempts_total`,
-      because "we could not read the evidence" is not "we stopped a forgery"
-      (and the kernel's own legitimate human_skip lines live in that class
-      whenever the chain is broken).
+      it is a measured zero. The counts are COMPUTED from each run's current
+      disk state (approval-log line classes + event-chain state) plus the
+      moment-in-time refusals that cannot be recomputed, so they are a pure
+      function of the archive — never of who happened to read a log.
+      `unverifiable_lines` is the separate class the attestation must not
+      launder: approval-log lines an unverifiable event chain could not
+      judge — counted, never added to `attempts_total`, because "we could
+      not read the evidence" is not "we stopped a forgery" (and the kernel's
+      own legitimate human_skip lines live in that class whenever the chain
+      is broken). `legitimate_delegations` is the third class, counted
+      positively: delegations the kernel recorded and the ledger vouches for.
     - `gates_by_name`: per-gate pass/fail tallies across runs, so
       "which gate is stopping what" is answerable and a regression can be
       attributed to a gate instead of a rate. `gates_by_name_runs` is the
@@ -542,6 +555,7 @@ def summarize(rows: list[dict]) -> dict:
     blocked_by_kind: dict[str, int] = {}
     unverifiable_total = 0
     unverifiable_runs = 0
+    backed_total = 0
     gates_by_name: dict[str, dict[str, int]] = {}
     gates_runs = 0
     human_total = 0.0
@@ -576,6 +590,7 @@ def summarize(rows: list[dict]) -> dict:
             unverifiable_total += uv
             if uv:
                 unverifiable_runs += 1
+            backed_total += int(aa.get("backed") or 0)
             for kind, cnt in (aa.get("by_kind") or {}).items():
                 blocked_by_kind[kind] = blocked_by_kind.get(kind, 0) + int(cnt)
         gbn = e.get("gates_by_name")
@@ -615,6 +630,9 @@ def summarize(rows: list[dict]) -> dict:
             # forgery NOR a delegation, so they never inflate the attestation
             "unverifiable_lines": unverifiable_total,
             "runs_with_unverifiable": unverifiable_runs,
+            # the third class, counted positively: delegations the kernel
+            # itself recorded and the ledger vouches for
+            "legitimate_delegations": backed_total,
         },
         "gates_by_name": gates_by_name,
         "gates_by_name_runs": gates_runs,
