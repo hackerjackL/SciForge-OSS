@@ -151,6 +151,8 @@ def _approval_attempt_facts(ws: Path) -> dict:
     att = d.get("attempts") or []
     return {"present": bool(d.get("present")), "reason": d.get("reason"),
             "blocked": int(d.get("blocked") or 0),
+            "unverifiable": int(d.get("unverifiable") or 0),
+            "total_rows": int(d.get("total_rows") or 0),
             "by_kind": d.get("by_kind") or {},
             "last_ts": max((a.get("ts") or 0.0) for a in att) if att else None}
 

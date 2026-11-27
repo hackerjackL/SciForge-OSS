@@ -432,9 +432,16 @@ def test_empty_archive_reports_unmeasured_not_zero_attempts(tmp_path):
     them pretends a measured zero."""
     s = ledger.summarize([])
     ba = s["blocked_self_approval"]
-    assert ba == {"attempts_total": 0, "runs_with_attempts": 0,
-                  "runs_measured": 0, "by_kind": {}}
+    assert ba["attempts_total"] == 0
+    assert ba["runs_with_attempts"] == 0
+    assert ba["runs_measured"] == 0
+    assert ba["by_kind"] == {}
+    # the class split added by the smoke follow-ups: unverifiable lines are a
+    # separate class from attested forgeries, and it is empty here too
+    assert ba["unverifiable_lines"] == 0
+    assert ba["runs_with_unverifiable"] == 0
     assert s["gates_by_name"] == {} and s["gates_by_name_runs"] == 0
+    assert s["run_id_collisions"] == 0
     assert s["human_wait"]["runs_measured"] == 0
     assert s["human_wait"]["avg_seconds_per_measured_run"] is None
 
