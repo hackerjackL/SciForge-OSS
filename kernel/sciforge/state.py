@@ -88,6 +88,20 @@ GENESIS_HASH = "0" * 64
 # `_canonical_core()` instead.
 _HASHED_FIELDS = ("seq", "ts", "phase", "kind", "payload", "prev_hash")
 
+# Stable-prefix tamper tripwire. The prefix digest is what makes `_sync()`
+# notice that already-consumed bytes were rewritten in place — the tail-only
+# read would otherwise never look at them again, so a chain break there would
+# go unreported until some *other* process replayed the log.
+#
+# Re-digesting the whole prefix on every emit is O(prefix) per event, i.e.
+# quadratic over a run (measured: 20k emits, 46s vs 1.8s capped). So the full
+# re-digest is bounded — see `_verify_prefix()` for exactly what is checked how
+# often, and for why the bound delays detection without creating a region the
+# chain check cannot see.
+_TAIL_BLOCK = 4096            # re-digested on every sync (constant cost)
+_VERIFY_STRIDE = 256 * 1024   # min log growth between full-prefix re-digests
+_VERIFY_EVERY_SYNCS = 64      # min syncs between them (keeps short logs covered)
+
 
 # ---------------------------------------------------------------------------
 # v1.8.0 -- event-log integrity levels
@@ -461,6 +475,17 @@ class EventLog:
         self._file_id = None
         self._prefix_len = 0
         self._prefix_sig = None
+        # Incremental prefix fingerprint: the hasher has absorbed exactly
+        # `_prefix_len` bytes of the log as first read from disk. `_tail_buf` is
+        # the last `_TAIL_BLOCK` of those bytes (the part re-checked on every
+        # sync, digested as `_tail_sig`), and `_verified_len` /
+        # `_syncs_since_full` pace the full re-digest. All cache, rebuilt from
+        # disk.
+        self._prefix_hasher = hashlib.sha256()
+        self._tail_buf = b""
+        self._tail_sig = hashlib.sha256(b"").hexdigest()
+        self._verified_len = 0
+        self._syncs_since_full = 0
         self._head_hash = GENESIS_HASH
         self._legacy = False
         self._chain_ok = True
@@ -608,30 +633,101 @@ class EventLog:
             # judged against what is on disk, not against our expectation.
             self._head_hash = ev["hash"]
 
-    def _prefix_signature(self, n: int):
-        """sha256 of the first n bytes (n bounded by the consumed prefix)."""
-        if n <= 0:
-            return hashlib.sha256(b"").hexdigest()
+    def _read_span(self, start: int, end: int) -> bytes | None:
+        """Bytes [start, end) of the log, or None if unreadable.
+
+        The single read primitive for the fingerprint machinery, so a test can
+        count what the tripwire costs by wrapping this one method.
+        """
+        if end <= start:
+            return b""
         try:
             with open(self.path, "rb") as f:
-                return hashlib.sha256(f.read(n)).hexdigest()
+                f.seek(start)
+                return f.read(end - start)
         except OSError:
             return None
 
-    def _record_prefix(self) -> None:
-        """Extend the stable-prefix fingerprint to min(4096, consumed bytes).
+    def _digest_span(self, start: int, end: int) -> str | None:
+        """sha256 of bytes [start, end) of the log, or None if unreadable."""
+        raw = self._read_span(start, end)
+        return None if raw is None else hashlib.sha256(raw).hexdigest()
 
-        Only ever covers bytes we have already consumed, so normal appends
-        (which grow the file past the recorded prefix) cannot invalidate it;
-        an in-place rewrite of the consumed region changes it and forces a
-        full re-read.
+    def _prefix_signature(self, n: int):
+        """sha256 of the first n bytes (n bounded by the consumed prefix)."""
+        return self._digest_span(0, n)
+
+    def _record_prefix(self) -> None:
+        """Extend the stable-prefix fingerprint to cover `self._offset` bytes.
+
+        Covers the whole consumed region, so an in-place rewrite anywhere
+        inside it (not just the first 4096 bytes) is detectable. The hasher is
+        extended IN PLACE rather than recomputed: each byte of the log is read
+        and digested exactly once per instance, so appending N bytes costs
+        O(N) in total instead of O(N) per emit. Recomputing from scratch here
+        made emit() quadratic — 20k events took 46s where the capped version
+        took 1.8s.
+
+        The hasher is strictly forward-only and never re-absorbs a byte, so
+        `_prefix_sig` always describes the log AS FIRST READ. A rewrite that
+        lands after a byte was absorbed therefore shows up as a digest
+        mismatch; a rewrite that lands before it was absorbed is caught by the
+        chain check on the event itself. Neither path can launder the other.
         """
-        if self._offset <= self._prefix_len or self._prefix_len >= 4096:
+        if self._offset <= self._prefix_len:
             return
-        new_len = min(4096, self._offset)
-        sig = self._prefix_signature(new_len)
-        if sig is not None:
-            self._prefix_len, self._prefix_sig = new_len, sig
+        # Absorb the whole span before committing any of it: advancing
+        # `_prefix_len` and then bailing would leave it ahead of `_prefix_sig`,
+        # and the next verification would compare a stale digest against a
+        # longer read and reset for no reason.
+        buf = bytearray()
+        while len(buf) < self._offset - self._prefix_len:
+            chunk = self._read_span(self._prefix_len + len(buf), self._offset)
+            if not chunk:
+                return          # file shrank underneath us; _sync resets
+            buf += chunk
+        self._prefix_hasher.update(buf)
+        self._prefix_len = self._offset
+        # Rolling tail buffer: the last _TAIL_BLOCK bytes of the region we have
+        # fingerprinted. Maintaining it here means the always-checked tail
+        # digest costs no read of its own.
+        self._tail_buf = (self._tail_buf + buf)[-_TAIL_BLOCK:]
+        self._prefix_sig = self._prefix_hasher.hexdigest()
+        self._tail_sig = hashlib.sha256(self._tail_buf).hexdigest()
+
+    def _verify_prefix(self) -> bool:
+        """Re-digest the recorded prefix; False means it was rewritten.
+
+        A full re-digest is O(prefix), so doing it on every emit is what made
+        emit() quadratic. The re-digest is therefore bounded, and the tail
+        block — where an edit to the event just written lands — is re-digested
+        on EVERY sync for a constant cost.
+
+        The full pass fires when EITHER bound trips, whichever comes first:
+        the log has grown by `_VERIFY_STRIDE` bytes, or `_VERIFY_EVERY_SYNCS`
+        syncs have passed. The byte bound alone would leave a short log (one
+        that never reaches the stride) permanently unverified past its tail,
+        so the sync bound is what keeps small runs covered.
+
+        Detection latency for an edit deeper in the log is therefore bounded by
+        `_VERIFY_STRIDE` bytes of appends or `_VERIFY_EVERY_SYNCS` syncs. A
+        fresh reader — `recover()`, an auditor, the next process — always
+        replays from offset 0 and re-checks every chain link, so it is not
+        subject to the bound; the rate limit delays in-process detection, it
+        does not create a region the chain check cannot see.
+        """
+        if self._digest_span(max(0, self._prefix_len - _TAIL_BLOCK),
+                             self._prefix_len) != self._tail_sig:
+            return False
+        self._syncs_since_full += 1
+        if (self._prefix_len - self._verified_len < _VERIFY_STRIDE
+                and self._syncs_since_full < _VERIFY_EVERY_SYNCS):
+            return True
+        self._syncs_since_full = 0
+        if self._prefix_signature(self._prefix_len) != self._prefix_sig:
+            return False
+        self._verified_len = self._prefix_len
+        return True
 
     def _sync(self) -> list[dict]:
         """Read and absorb only the file tail appended since the last call."""
@@ -654,7 +750,7 @@ class EventLog:
         elif st.st_size < self._offset:
             reset = True            # truncated
         elif self._prefix_len and self._prefix_sig is not None:
-            if self._prefix_signature(self._prefix_len) != self._prefix_sig:
+            if not self._verify_prefix():
                 reset = True        # consumed region rewritten in place
         if reset:
             self._file_id = None
@@ -780,6 +876,11 @@ class EventLog:
                            "process cannot verify ("
                            + (_REASON_NO_KEY if not self._key.keyed
                               else _REASON_KEY_MISMATCH) + ")")})
+        if not self._chain_ok:
+            raise EventChainError({
+                "broken_at": self._broken_at, "broken_seq": self._broken_seq,
+                "reason": ("refusing to append onto a broken event chain ("
+                           + str(self._break_reason or "broken") + ")")})
         self._seq += 1
         ev = {"seq": self._seq, "ts": time.time(), "phase": phase, "kind": kind,
               "payload": payload or {}}
