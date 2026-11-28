@@ -1,6 +1,6 @@
 ---
 name: universal-retrieval
-description: "Literature search + multi-layer anti-hallucination citation verification (arXiv + CrossRef mandatory; Semantic Scholar Layer 3 when reachable, 2-layer degraded mode explicitly disclosed) + v3.2 proxy auto-mount + filter-chain integrity audit + v6.0 wave protocol (broad wave mines GAP_REPORT.md, targeted waves per surviving idea). Phase 4 (MANDATORY, never skipped). Invoke for any literature/citation work."
+description: "Literature search + multi-layer anti-hallucination citation verification (arXiv + CrossRef mandatory; Semantic Scholar Layer 3 when reachable, 2-layer degraded mode explicitly disclosed) + filter-chain integrity audit + a broad wave that mines GAP_REPORT.md then targeted waves per surviving idea. Phase 4 (MANDATORY, never skipped). Invoke for any literature/citation work."
 license: MIT
 metadata:
   version: "1.8.1"

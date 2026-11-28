@@ -10,7 +10,7 @@ metadata:
 
 # Ablation Planner (SciForge-OSS — Component Ablation + AblCritic)
 
-> **Status (v1.7.0)**: ScientistTwo parity layer. Protocol:
+> ScientistTwo parity layer. Protocol:
 > [`s2-protocol.md`](../../shared-references/s2-protocol.md) §3. Enforcing code:
 > `kernel/sciforge/s2/ablation.py` + `scripts/s2_ablation_gate.py`. This skill
 > produces the artifact; the gate is the contract.

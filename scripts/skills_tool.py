@@ -50,6 +50,12 @@ DESC_MAX_CHARS = 1024
 COMPAT_MAX_CHARS = 500
 BODY_RECOMMENDED_LINES = 500
 
+# `v1.2`, `v3.10`, `v1.7.0` … anywhere in a description or a "Status (vX.Y)"
+# line. A skill description is an index, not a changelog; the package version
+# in package.json is the only version this repo pins.
+VERSION_TAG_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?\b")
+STATUS_VERSION_RE = re.compile(r"^>\s*\*\*Status \(v[\d.]+\)\*\*")
+
 SKILL_BUCKETS = ("orchestrator", "meta-skills", "support")
 DISCOVERY_DIRS = (Path(".agents/skills"), Path(".atomcode/skills"))
 
@@ -254,6 +260,26 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
         if body_lines > BODY_RECOMMENDED_LINES:
             warnings.append(
                 f"advisory: {rel} body is {body_lines} lines (> {BODY_RECOMMENDED_LINES} recommended)"
+            )
+
+        # Version drift: a `description` is an INDEX of what the skill does and
+        # when it fires, not a changelog. Per-sub-skill version tags use a
+        # different numbering scheme from the package version, so they can only
+        # ever go stale — and once stale they misinform the reader about what is
+        # current. This repo drifted to six coexisting schemes (v1.4.0, v1.7,
+        # v1.7.0, v1.7.1, v2.0, v3.x, v5.3, v6.0) before this check existed.
+        drift = VERSION_TAG_RE.findall(str(fm.get("description", "")))
+        if drift:
+            errors.append(
+                f"{rel}: description carries version tag(s) {drift} — describe what the "
+                "skill does and when it fires, not what changed in which release"
+            )
+        status_drift = [ln for ln in body.splitlines()
+                        if STATUS_VERSION_RE.match(ln.strip())]
+        if status_drift:
+            errors.append(
+                f"{rel}: body has a versioned 'Status (vX.Y)' line ({len(status_drift)} "
+                "occurrence) — state the current behaviour without a release tag"
             )
 
     # Multi-skill flat discovery directories

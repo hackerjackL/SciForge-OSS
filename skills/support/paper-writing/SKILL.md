@@ -1,6 +1,6 @@
 ---
 name: paper-writing
-description: "Compose the academic paper from research artifacts via unified elsarticle template + 5-mode selector + v3.2 frontier-gap-consuming Introduction. v3.4 adds: Step 3.5 pipeline-leakage scrub gate (12-class regex A-L plus the I-frontmatter sub-check, scanner v3.6-mech, writes LEAKAGE_SCRUB.json), Step 4.5 Reproducibility + Data Availability statements (neutral supplementary/ archive), figure-budget check in self-review. Phase 12. Invoke when research artifacts are ready to assemble the manuscript."
+description: "Compose the academic paper from research artifacts via the unified elsarticle template + 5-mode selector + a frontier-gap-consuming Introduction. Includes a pipeline-leakage scrub gate (12-class regex A-L plus the I-frontmatter sub-check, writes LEAKAGE_SCRUB.json), Reproducibility + Data Availability statements, figure-budget check in self-review. Phase 12. Invoke when research artifacts are ready to assemble the manuscript."
 license: MIT
 metadata:
   version: "1.8.1"

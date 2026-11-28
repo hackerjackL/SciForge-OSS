@@ -1,6 +1,6 @@
 ---
 name: unified-plotting
-description: "Render publication-quality vector figures (PDF+SVG) from data or JSON specs — 12 chart types incl. v3.4 Composite/Group (subfigure-grid, panel-2x2, inset-zoom), Dopamine palette (v3.0, CVD-verified high-saturation) + viridis/magma colormaps, 16:9 default, Nature readability floor. v3.5 UNIFIED SINGLE-ENTRY RENDERER: all diagram engines (d2/graphviz/tikz/SVG) consolidated behind one tool `scripts/plotting/render_figure.py` with embedded Nature-level audit. v3.4 Figure Budget Contract sets per-section minimums (Intro≥1, Methods≥1 architecture diagram MANDATORY, Results 2-4) consumed by paper-writing. Phase 11. Invoke when the paper needs figures."
+description: "Render publication-quality vector figures (PDF+SVG) from data or JSON specs — 12 chart types including composite/group layouts (subfigure-grid, panel-2x2, inset-zoom), a CVD-verified high-saturation palette plus viridis/magma colormaps, 16:9 default, Nature readability floor. One entry point `scripts/plotting/render_figure.py` consolidates every diagram engine (d2/graphviz/tikz/SVG) with an embedded Nature-level audit, and enforces the per-section figure budget (Intro≥1, Methods≥1 architecture diagram MANDATORY, Results 2-4) that paper-writing consumes. Phase 11. Invoke when the paper needs figures."
 license: MIT
 metadata:
   version: "1.8.1"

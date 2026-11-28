@@ -1,6 +1,6 @@
 ---
 name: experiment-execution
-description: "Two-stage experiments (toy→full+background) with v3.2 proxy auto-mount + async dataset download + v3.4 Step 0d.0 local benchmark registry check (avoid re-download) + Step 5.0 full-code smoke gate (1-step end-to-end, writes .SMOKE.json, wired into ordered chain before dispatch). Phase 6b/6c. Invoke for any computational/experimental verification."
+description: "Two-stage experiments (toy gate, then full dispatched to background so the foreground never blocks) for computational and theory+experiment verification. Covers the full-code smoke gate before dispatch and the local benchmark registry check that avoids re-downloading a dataset already on disk. Phase 6, 6b and 6c. Invoke for any computational or experimental verification, or when a long-running job must not stall the agent."
 license: MIT
 metadata:
   version: "1.8.1"
@@ -10,7 +10,7 @@ metadata:
 
 # Experiment Execution (SciForge-OSS — Toy + Full + Background Dispatch)
 
-> **Status (v2.0)**: New support skill that fills the missing experiment layer. Executes **toy experiments** to validate the idea's core reasoning chain before committing to **full experiments**. Full experiments are dispatched to **background** to avoid front-end timeouts. This skill is domain-agnostic — it adapts to whatever the domain signature says.
+> **Core principle**: Never invest full compute in an unvalidated idea. Toy first, gate check, then full. And never block the foreground on a long-running job. This skill is domain-agnostic — it adapts to whatever the domain signature says.
 >
 > **Core principle**: Never invest full compute in an unvalidated idea. Toy first, gate check, then full. And never block the foreground on a long-running job.
 

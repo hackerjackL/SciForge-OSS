@@ -16,22 +16,22 @@ metadata:
 > **A Skill-driven universal research runtime**: Skill Library (pure Markdown) + Runtime Kernel (`kernel/`, code-enforced control) + RSI evolution layer.
 > The skills keep the original spirit — no IDE-specific syntax, any Markdown-capable agent (Claude Code, Cursor, Trae, Codex…) consumes them directly via `/auto-pipeline`. The kernel is the optional control plane that makes gate-skipping impossible, crash-recovery automatic, cost real, and the skill library self-improving. See [README](README.md) "Runtime kernel" + "RSI" sections and `EVOLUTION_PLAN.md`.
 >
-> **Scope (v1.4.0, honest)**: the *method* is domain-agnostic; the *capability envelope* is **code-runnable science** — anything executable as code/data/literature on a machine or GPU cluster (numerical/symbolic sim, ML/stats, causal inference, web-search-augmented humanities). Domains whose core evidence needs proprietary/GUI-bound solvers (commercial CFD, COMSOL, optical bench software) or wet-lab hardware are out of scope **unless** reducible to a scriptable pipeline. See README "Scope & capability boundary".
+> **Scope (honest)**: the *method* is domain-agnostic; the *capability envelope* is **code-runnable science** — anything executable as code/data/literature on a machine or GPU cluster (numerical/symbolic sim, ML/stats, causal inference, web-search-augmented humanities). Domains whose core evidence needs proprietary/GUI-bound solvers (commercial CFD, COMSOL, optical bench software) or wet-lab hardware are out of scope **unless** reducible to a scriptable pipeline. See README "Scope & capability boundary".
 
 ## Package Structure
 
 | Type | Count | Description |
 |------|------|------|
-| **Orchestrator** | 1 | `/auto-pipeline` — single entry point, 26-node DAG research loop (EG at Phase 2.5b) |
+| **Orchestrator** | 1 | `/auto-pipeline` — single entry point, 26-node DAG research loop (Engineering Grounding at Phase 2.5b) |
 | **Meta-Skills** | 8 | general meta-skills: idea-discovery, universal-retrieval, unified-plotting, dynamic-sandbox, dynamic-tooling, domain-learner, domain-signature, novelty-check |
-| **Support Skills** | 19 | support skills: **intake-triage** (v1.7.1), paper-writing, paper-compile, quality-gate, auto-review-loop, theory-derivation, **experiment-execution**, **experiment-ladder** (v1.7), **ablation-planner** (v1.7), logic-verification, result-to-claim, leakage-audit, citation-audit, invariant-check, kill-argument, method-registry, adversarial-falsification, publishability-score, **rebuttal** |
-| **Shared References** | 31+ | shared config: skill-config, assurance-contract, effort-contract, color-themes, venue-profiles, **engineering-grounding-contract**, **s2-protocol** (v1.7 ScientistTwo parity), etc. |
-| **Runtime Kernel (v1.7.0)** | 18 modules + s2 package | `kernel/sciforge/`: pipeline (state machine) · state (events+RUNSTATE) · gates · approvals · execution · providers · review · evolve (PUCT/MAP-Elites) · propose · skills_pack · litcache · proxy · memory · golden · daemon · bundle · cli · **s2/** (ladder · ideas · ablation · reviewloop · calibration · audit — ScientistTwo parity); configs in `kernel/config/` |
+| **Support Skills** | 19 | support skills: **intake-triage**, paper-writing, paper-compile, quality-gate, auto-review-loop, theory-derivation, **experiment-execution**, **experiment-ladder**, **ablation-planner**, logic-verification, result-to-claim, leakage-audit, citation-audit, invariant-check, kill-argument, method-registry, adversarial-falsification, publishability-score, **rebuttal** |
+| **Shared References** | 54 | shared config: skill-config, assurance-contract, effort-contract, color-themes, venue-profiles, **engineering-grounding-contract**, **s2-protocol** (ScientistTwo parity), etc. |
+| **Runtime Kernel** | 25 modules + s2 (9) | `kernel/sciforge/`: pipeline (state machine) · state (events+RUNSTATE) · gates · approvals · execution · providers · review · evolve + evolve_cli (PUCT/MAP-Elites) · propose · rep · sanitize · skills_pack · litcache · limiter · proxy · memory · golden · daemon · bundle · cli · ledger · sota · sources · **s2/** (ladder · ideas · ablation · reviewloop · calibration · audit — ScientistTwo parity); configs in `kernel/config/` |
 
 ## Included Sub-Skills
 
 ### Orchestrator
-- `/auto-pipeline` — single-question 26-node DAG research loop (sole entry point; EG at Phase 2.5b + Extreme Protocol)
+- `/auto-pipeline` — single-question 26-node DAG research loop (sole entry point; Engineering Grounding at Phase 2.5b)
 
 ### Meta-Skills
 - `/idea-discovery` — MCTS-enhanced research idea generation
@@ -44,14 +44,14 @@ metadata:
 - `/novelty-check` — novelty detection
 
 ### Support Skills
-- `/intake-triage` — flexible user-intake triage: any input mix (bare question, draft manuscript, code, data, logs, target venue) → `INTAKE_MANIFEST.json` + routing; Phase 0 companion, never gates [v1.7.1]
+- `/intake-triage` — flexible user-intake triage: any input mix (bare question, draft manuscript, code, data, logs, target venue) → `INTAKE_MANIFEST.json` + routing; Phase 0 companion, never gates
 - `/paper-writing` — paper writing with the unified `elsarticle` template
 - `/paper-compile` — LaTeX compile with zero warnings and zero errors
 - `/quality-gate` — pre-writing hard gate
 - `/auto-review-loop` — cross-model adversarial review iteration
-- `/experiment-execution` — toy experiments (foreground gate) + full experiments (background dispatch) [v2.0]
-- `/experiment-ladder` — subset→full-set ladder + 3-state Critic (writes S2_LADDER.json, gated at 6c) [v1.7.0]
-- `/ablation-planner` — 5–6 component ablation plans + strict AblCritic (writes ABLATION_LEDGER.json, gated at phase 10) [v1.7.0]
+- `/experiment-execution` — toy experiments (foreground gate) + full experiments (background dispatch)
+- `/experiment-ladder` — subset→full-set ladder + 3-state Critic (writes S2_LADDER.json, gated at 6c)
+- `/ablation-planner` — 5–6 component ablation plans + strict AblCritic (writes ABLATION_LEDGER.json, gated at phase 10)
 - `/theory-derivation` — SymPy symbolic derivation and machine verification
 - `/logic-verification` — 6-dimension logic-consistency audit
 - `/result-to-claim` — 3-fidelity claim gate
@@ -62,21 +62,25 @@ metadata:
 - `/method-registry` — methodology registry (mandatory human approval)
 - `/adversarial-falsification` — adversarial falsification
 - `/publishability-score` — 6-dimension final publishability evaluation
-- `/rebuttal` — point-by-point rebuttal letter after rejection (v5.3)
+- `/rebuttal` — point-by-point rebuttal letter after rejection
 
 ## Quick Start
 
-```bash
-# After importing this package into an AI agent that supports SKILL.md:
+After importing this package into an AI agent that supports SKILL.md, ask in
+natural language — there is no CLI to invoke for the skill-only path:
+
+```text
 "Run the full research on Q015: the origin and evolution of the universe"
 "Solve Q042: efficient energy storage"
 "run the full pipeline on Q001"
 ```
+
+For the kernel path (gate-enforced, crash-recoverable) see README "Runtime kernel".
 
 ## Design Principles
 
 - **Domain-agnostic**: no discipline knowledge preset
 - **Single-question execution**: one Q-id per invocation
 - **3 fidelities**: symbolic / numerical / qualitative
-- **Experiment-friendly**: toy gate on CPU; full experiments background-dispatched (GPU optional, auto-detected); agent-authored scripts pass the v5.3 security gate before dispatch
+- **Experiment-friendly**: toy gate on CPU; full experiments background-dispatched (GPU optional, auto-detected); agent-authored scripts pass the security gate before dispatch
 - **Unified template**: single `elsarticle` LaTeX template

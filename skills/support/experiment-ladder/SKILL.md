@@ -10,7 +10,7 @@ metadata:
 
 # Experiment Ladder (SciForge-OSS — Subset→Full-Set + 3-state Critic)
 
-> **Status (v1.7.0)**: ScientistTwo parity layer. The knowledge/protocol source
+> ScientistTwo parity layer. The knowledge/protocol source
 > is [`s2-protocol.md`](../../shared-references/s2-protocol.md); the enforcing
 > code is `kernel/sciforge/s2/ladder.py` + `scripts/s2_ladder_gate.py`. This
 > skill tells the HOST how to produce the artifact the gate demands — the gate

@@ -1,6 +1,6 @@
 ---
 name: intake-triage
-description: "Flexible user-intake triage (v1.7.1): the user may hand over ANY combination — a bare question, a draft manuscript, code, data, experiment results, logs, a target venue, formatting demands — and the run adapts instead of refusing. Produces INTAKE_MANIFEST.json (what arrived, what is trusted, which phases are inherited vs re-run) and routes the pipeline accordingly. Phase 0 companion; never gates, only plans."
+description: "Flexible user-intake triage: the user may hand over ANY combination — a bare question, a draft manuscript, code, data, experiment results, logs, a target venue, formatting demands — and the run adapts instead of refusing. Produces INTAKE_MANIFEST.json (what arrived, what is trusted, which phases are inherited vs re-run) and routes the pipeline accordingly. Phase 0 companion; never gates, only plans."
 license: MIT
 metadata:
   version: "1.8.1"
@@ -10,7 +10,7 @@ metadata:
 
 # Intake Triage (SciForge-OSS — flexible user-intake router)
 
-> **Status (v1.7.1)**: the pipeline used to assume one intake shape: a fresh
+> The pipeline used to assume one intake shape: a fresh
 > question. Real users arrive with a draft + code + results + logs + opinions
 > ("fix the layout", "run the whole thing", "just polish section 4"). This
 > skill makes every arrival shape first-class. **It plans; it never weakens a

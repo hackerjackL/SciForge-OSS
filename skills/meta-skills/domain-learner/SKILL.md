@@ -1,6 +1,6 @@
 ---
 name: domain-learner
-description: "Learn a discipline's signature (evidence_type, methodology, writing style, failure modes, and v6.0 evidence_norm — what counts as sufficient evidence here) from literature — Phase 1b, sole writer of domain-signature.json. Invoke when the pipeline needs domain adaptation for a new problem."
+description: "Learn a discipline's signature (evidence_type, methodology, writing style, failure modes, and evidence_norm — what counts as sufficient evidence here) from literature — Phase 1b, sole writer of domain-signature.json. Invoke when the pipeline needs domain adaptation for a new problem."
 license: MIT
 metadata:
   version: "1.8.1"
