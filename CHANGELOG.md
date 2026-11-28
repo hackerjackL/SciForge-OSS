@@ -2,6 +2,20 @@
 
 > **Historical naming note**: entries before v1.7.2 may say “21-phase”. The current executable topology is the 26-node DAG in `kernel/config/phasegraph.json`; entries below are preserved as written.
 
+## [Unreleased] - Skill 闭环：从「文字承诺」到「可执行 + 可测」
+
+- **`/intake-triage` 此前是空壳**：SKILL.md 承诺产出 `INTAKE_MANIFEST.json`，`rep.py` 也在读它，但仓库里没有任何代码生成或校验它。新增 `scripts/intake_triage.py`（确定性 census / 信任分级 / 中英文需求台账 → 阶段映射 / 范围拒绝 / `phase_plan` 校验器）与 `sciforge intake [--write|--validate]` 子命令；校验器强制 7-10、14-16 阶段必须 `re-run`，拒绝削弱门禁的计划。
+- **19 个 skill 没有任何可运行的自检命令**：统一补上「Closed-Loop Self-Check」段（`gate_all.py --only …` + `validate_verdicts.py`），映射表见 `scripts/_skill_selfcheck_map.py`。
+- 新增测试：`tests/test_intake_triage.py`（9 项，含篡改检测与 REP 下游消费）、`tests/test_skill_selfcheck.py`（26 项，断言每个 skill 的自检引用的 gate / verdict 真实存在，且不允许新 skill 无验证契约）。
+
+### 提交前审计追修（本轮改动自身引入 / 暴露的问题）
+
+上一节把「文字承诺」变成「可执行」，审计这批改动时又发现三个它自己带来的问题，同批修掉：
+
+- **`EventLog` 前缀指纹把 `emit()` 变成了 O(n²)**：为了让原地篡改检测覆盖整个已消费区（此前只查前 4096 字节），`_record_prefix()` 每次 emit 都重读并 sha256 全量前缀；而 `_sync()` 每次也会重哈希已记录前缀来比对。实测 N=20000 时 **46.2s vs 1.8s（慢 25.5 倍）**，且每 emit 耗时随日志线性增长。修法是把指纹改成**前向-only 的增量 hasher**——每个字节只被吸收一次，`_prefix_sig` 永远描述「首次读到时的内容」，所以既不会把篡改折叠进指纹（先读到再被改 → 摘要不符；先被改再读到 → 事件自身的链校验抓住），也不付全量重读的代价。全量重哈希改为限频：尾块 4096 字节每次 sync 都查（篡改刚写入的事件仍即时发现），全量复查按「增长 ≥256KiB **或** ≥64 次 sync」触发——只按字节数会让短日志（永远到不了 256KiB）的深层篡改永久漏检，所以必须有 sync 计数这一路。修后每 emit 耗时恒定（0.118 → 0.149 ms/emit，N 从 5 千到 4 万），N=20000 降到 2.7s。检测延迟从「下一次 sync」放宽到上述两者之先到者；全新读者（`recover()`、审计、下一个进程）总是从 offset 0 重放并逐条校验链，不受该延迟影响。新增 2 项测试：深层原地篡改确实会被抓住（限频不会退化成「从不查」）、指纹读取字节数不随事件数平方增长。
+- **`phasegraph.json` 的 `ba_on_exhaustion` 是死字段**：L5 声明了它，但全仓库没有任何代码读取；「预算耗尽后升级到共享 BA KILL」的真实语义由复合 target `5-or-2` 加 pivot 预算在 `_gated_fire` 里硬编码表达。删掉这个字段——声明式配置里放一个没人读的开关，正是「承诺了代码没有强制执行的行为」的反向形态。
+- **CLAUDE.md 的 Gotchas 与代码矛盾**：该节称 `skills_pack.stage()` 在生产路径上是死代码，但 `pipeline.py` 已把 `stage()` 接进 `Kernel.start()`、`verify()` 在 `Kernel.step()` 里 fail-closed。同步改写该条，并如实记下两个残留缺口：MANIFEST 被**整个删掉**时 `verify()` 答 `NOT_STAGED` 而非 `FAIL`，因此不会停跑；`package_hash` 只覆盖 `*.md`，`references/*.json`、`templates/`、`scripts/` 的改动它看不见。
+
 ## [1.8.1] - 2026-11-28 全仓审计收口：四个「报了已修但其实还在」的 P0
 
 > 版本主题：**一次全仓审计发现四个 P0 缺陷在此前的修复报告里被写成「已修复」，但磁盘上依然活着。本轮把它们真正修掉，并补上能抓住旧行为的回归测试。** 按 VERSIONING §2.3，安全边界与记账正确性的行为改变属补丁号范围，故从 1.8.0 补为 1.8.1。

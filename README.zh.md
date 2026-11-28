@@ -538,6 +538,12 @@ SciForge-OSS 不限定任何学科领域。以下仅为示例，而非限制：
 - **内嵌 Nature 级审计（A1–A10）**：可读性下限、多巴胺色板（C* ≥ 30 + 两两色盲 ΔE ≥ 15 数值校验）、16:9 默认、复杂度下限（图标密度/边密度）、视觉丰富度、**品牌泄露守卫**（图是论文插图，不是工具海报）、**文字零重叠**（附精确偏移修正建议）
 - **两级视觉审阅**：具备原生视觉的宿主 agent 按 9 项清单自审 PNG（零外部 API——宿主自身的视觉能力就是审阅者）；纯文本宿主降级机械审计
 - **期刊宽度预设**：`--width-preset nature-single|aaai-double|...`（14 种版面）
+- **高阶声明式科研配方**：新增 `raincloud`（半小提琴+箱线+散点）、`calibration`（校准/ROC 曲线）、`pareto`（Pareto 前沿权衡）、`confusion`（归一化混淆矩阵）、`waterfall`（消融边际贡献瀑布图），并支持 `--data-source` 将原始数据 `source_data_sha256` 写入 `figure_audit.json`
+- **解耦单主引擎路由与可选 MCP 插件映射**（禁止同篇论文同类图表混用工具，详规范见 [`figure-routing-contract.md`](skills/shared-references/figure-routing-contract.md)）：
+  - 统计与实验曲线图 → `scripts/plotting/figure_recipes.py`（Matplotlib + `sciforge_style.py`）
+  - 系统架构与流水线图 → `d2`（`method_recipes.py`）为主；可选 `VectorCraft` MCP 或 `inkscape` 做出版级矢量精修
+  - 生物分子三维结构 → `Biomolecular Structure Viewer` MCP / `PyMOL`；2D 化学反应式 → `RDKit`；3D 物理实验装置 → `Blender`（`draw` MCP）；PDF 逐页视觉核查 → `pdftoppm`
+- **统一初稿模板锁定**：无论后续目标期刊如何，初稿阶段一律锁定跨学科统一的 `elsarticle` 模板，主表由 `scripts/build_tables.py` 自动从 `RESULT.json` 生成并经 `scripts/numeric_consistency_gate.py` 校验数值一致性
 - **跨平台**：Linux / macOS / Windows——字体按平台自动发现、无机器专属路径；见 [scripts/plotting/INSTALL.md](scripts/plotting/INSTALL.md)
 
 ## 致谢

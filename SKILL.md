@@ -1,6 +1,6 @@
 ---
 name: sciforge-oss
-description: "Discipline-agnostic AI Scientist skill suite (26-node DAG, 28 modular Agent Skills, 31+ verifiable contracts) with an optional Python stdlib runtime kernel and RSI evolution loop. Covers literature retrieval with multi-layer anti-hallucination citation verification, MCTS idea discovery, falsification, method hash-locking, sandboxed experiments, logic/leakage audits, Nature-grade figures, and elsarticle LaTeX compilation. Use when running end-to-end autonomous scientific research or invoking any individual research audit/writing skill."
+description: "Discipline-agnostic AI Scientist skill suite (26-node DAG, 28 modular Agent Skills, 54 verifiable contracts/references) with an optional Python stdlib runtime kernel and RSI evolution loop. Covers literature retrieval with multi-layer anti-hallucination citation verification, MCTS idea discovery, falsification, method hash-locking, sandboxed experiments, logic/leakage audits, Nature-grade figures, and elsarticle LaTeX compilation. Use when running end-to-end autonomous scientific research or invoking any individual research audit/writing skill."
 license: MIT
 compatibility: "Any Agent Skills (agentskills.io) or Markdown-capable host (Claude Code, Codex, Cursor, Antigravity, OpenClaw); optional Python >= 3.10 stdlib runtime kernel."
 metadata:

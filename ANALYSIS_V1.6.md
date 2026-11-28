@@ -1,5 +1,7 @@
 # SciForge v1.6.0 候选池分析（深度全面版 · 仅分析不改代码）
 
+> **Archive status**: this file is a historical v1.6.0 design snapshot kept for audit provenance; see [ROADMAP.md](ROADMAP.md) for the current single source of truth on implemented state and active roadmap.
+
 > **Historical naming note**: this document was written for the 21-phase era. The current executable topology is the 26-node DAG in `kernel/config/phasegraph.json`; the text below is preserved as a historical record.
 
 > 分析日期：2026-09-26 ｜ 基线：v1.5.0（338/338 测试绿，tag 已打，HEAD 8f57ddc）

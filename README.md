@@ -533,6 +533,12 @@ Publication-grade figures are produced by ONE unified entry point — `scripts/p
 - **Embedded Nature-level audit (A1–A10)**: readability floors, dopamine palette (C* ≥ 30 + pairwise CVD ΔE ≥ 15 numerically validated), 16:9 default, complexity floors (icon density / edge density), visual richness, **brand-leak guard** (figures are paper figures, never tool posters), **zero text overlap** with actionable fix suggestions
 - **Two-tier visual review**: vision-capable host agents self-review the PNG against a 9-item checklist (no external API — the host's native vision is the reviewer); text-only hosts degrade to the mechanical audit
 - **Journal column-width presets**: `--width-preset nature-single|aaai-double|...` (14 venues)
+- **Declarative publication recipes**: `line-comparison`, `bar-grouped`, `scatter-fit`, `heatmap`, `hist-dist`, `forest-plot`, `raincloud`, `calibration`, `pareto`, `confusion`, `waterfall`, `panel-grid` — plus `--data-source` `source_data_sha256` binding into `figure_audit.json`
+- **Decoupled engine routing & optional MCP plugins** (no mid-paper engine drift — see [`figure-routing-contract.md`](skills/shared-references/figure-routing-contract.md)):
+  - Statistical/benchmark data → `scripts/plotting/figure_recipes.py` (Matplotlib + `sciforge_style.py`)
+  - System/architecture diagrams → `d2` (`method_recipes.py`) primary; optional vector finishing via `VectorCraft` MCP or `inkscape`
+  - 3D biomolecules → `Biomolecular Structure Viewer` MCP / `PyMOL`; 2D chemistry → `RDKit` (ACS 1996); 3D setups → `Blender` (`draw` MCP); page QA → `pdftoppm`
+- **Unified draft LaTeX template**: drafts lock to the discipline-agnostic `elsarticle` template with deterministic table generation (`scripts/build_tables.py`) and numeric consistency checks (`scripts/numeric_consistency_gate.py`)
 - **Cross-platform**: Linux / macOS / Windows — fonts auto-discovered per platform, no machine-specific paths; see [scripts/plotting/INSTALL.md](scripts/plotting/INSTALL.md)
 
 ## Acknowledgments
