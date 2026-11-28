@@ -489,6 +489,40 @@ def gate_arb_verify(ws: Path, opts) -> dict:
     return _std_result("arb_verify", "10", rc, out, dur, "arb_claim_invalid")
 
 
+def gate_idea_viability(ws: Path, opts) -> dict:
+    rc, out, dur = _run("idea_viability_gate.py", [str(ws)], opts.timeout)
+    if rc == 0 and "idea_viability SKIP" in out:
+        return _result("idea_viability", "12", "SKIP", "no_evidence_yet", out, dur)
+    return _std_result("idea_viability", "12", rc, out, dur, "idea_not_viable_for_writing")
+
+
+def gate_metric_unity(ws: Path, opts) -> dict:
+    rc, out, dur = _run("metric_unity_gate.py", [str(ws)], opts.timeout)
+    if rc == 0 and "metric_unity SKIP" in out:
+        return _result("metric_unity", "12", "SKIP", "no_cross_artifact_metrics", out, dur)
+    return _std_result("metric_unity", "12", rc, out, dur, "metric_unity_violation")
+
+
+def gate_formal_verifier(ws: Path, opts) -> dict:
+    specs: list[Path] = []
+    ob_root = ws / ".sciforge" / "audits" / "PROOF_OBLIGATIONS.json"
+    if ob_root.is_file():
+        specs.append(ob_root)
+    if (ws / "derivations").is_dir():
+        specs.extend(sorted((ws / "derivations").rglob("obligations.json")))
+    if not specs:
+        return _result("formal_verifier", "6a", "SKIP", "no_formal_obligations",
+                       "no PROOF_OBLIGATIONS.json or derivations/**/obligations.json")
+    for sp in specs:
+        rc, out, dur = _run("verifiers/formal_verifier.py",
+                            [str(sp), "--backend", "auto"], opts.timeout)
+        if rc != 0:
+            return _result("formal_verifier", "6a", "FAIL", "formal_obligation_failed",
+                           out, dur)
+    return _result("formal_verifier", "6a", "PASS", "ok",
+                   f"verified {len(specs)} formal obligation file(s)")
+
+
 def gate_tdal(ws: Path, opts) -> dict:
     """Computed diagnostic, not a gate: no kernel boundary consumes TDAL."""
     rc, out, dur = _run("tdal_compute.py", [str(ws), "--json"], opts.timeout)
@@ -667,9 +701,37 @@ def _stale_figures(ws: Path, grace: float = 2.0) -> tuple[list[Path], float | No
     return sorted(stale, key=lambda p: str(p)), newest
 
 
+_ALLOWED_MARKER_VERDICTS = frozenset({
+    "PASS", "ACCEPT", "OK", "CLEAN", "SKIP", "NOT_APPLICABLE",
+    "COMPLETED", "SUBMISSION_READY", "READY", "MINOR_REV",
+})
+
+
+def _discipline(ws: Path) -> str:
+    ev_path = ws / ".sciforge" / "events.ndjson"
+    if ev_path.is_file():
+        try:
+            for line in ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                ev = json.loads(line)
+                if isinstance(ev, dict) and ev.get("kind") == "run_started":
+                    pl = ev.get("payload") or {}
+                    t = pl.get("discipline") or (pl.get("flags") or {}).get("discipline")
+                    if t in ("strict", "balanced", "lean"):
+                        return t
+                    break
+        except Exception:
+            pass
+    flags = _runstate(ws).get("flags") or {}
+    t = flags.get("discipline", "strict")
+    return t if t in ("strict", "balanced", "lean") else "strict"
+
+
 def gate_quality_gate(ws: Path, opts) -> dict:
-    """Phase 12 marker gate: the host must run /quality-gate and write a
-    non-failing verdict; missing or FAIL/BLOCKED fails the boundary."""
+    """Phase 12 marker gate: the host must run /quality-gate and write an
+    allowlisted passing verdict; missing, {}, WARN or FAIL fails the boundary."""
     p = _find_verdict(ws, "QUALITY_GATE.json")
     if p is None:
         return _result("quality_gate", "12", "FAIL", "quality_gate_verdict_absent",
@@ -679,16 +741,20 @@ def gate_quality_gate(ws: Path, opts) -> dict:
     if not isinstance(doc, dict):
         return _result("quality_gate", "12", "FAIL", "quality_gate_unreadable",
                        f"{p.relative_to(ws)} is not valid JSON")
-    v = str(doc.get("verdict") or doc.get("overall") or "PASS").upper()
-    if v in ("FAIL", "BLOCKED", "ERROR"):
+    v = str(doc.get("verdict") or doc.get("overall") or doc.get("status") or "").upper()
+    if v not in _ALLOWED_MARKER_VERDICTS:
         return _result("quality_gate", "12", "FAIL", "quality_gate_verdict_fail",
-                       f"QUALITY_GATE.json verdict={v}")
+                       f"QUALITY_GATE.json non-passing verdict={v!r}")
+    ov = str(doc.get("overall") or v).upper()
+    if ov not in _ALLOWED_MARKER_VERDICTS:
+        return _result("quality_gate", "12", "FAIL", "quality_gate_verdict_fail",
+                       f"QUALITY_GATE.json non-passing overall={ov!r}")
     return _result("quality_gate", "12", "PASS", "ok", str(p.relative_to(ws)))
 
 
 def gate_compile_audit(ws: Path, opts) -> dict:
     """Phase 13 marker gate. Mirrors kernel/sciforge/gates.py::compile_audit:
-    PAPER_COMPILE.json required with non-failing verdict & zero_errors;
+    PAPER_COMPILE.json required with allowlisted verdict & zero_errors;
     compile warnings are hard only under discipline=strict."""
     lv = _find_verdict(ws, "LEAKAGE_SCRUB.json")
     if lv is not None:
@@ -706,17 +772,16 @@ def gate_compile_audit(ws: Path, opts) -> dict:
     if not isinstance(doc, dict):
         return _result("compile_audit", "13", "FAIL", "paper_compile_unreadable",
                        f"{pc.relative_to(ws)} is not valid JSON")
-    v = str(doc.get("verdict") or "PASS").upper()
-    if v in ("FAIL", "BLOCKED", "ERROR") or doc.get("zero_errors") is False:
+    v = str(doc.get("verdict") or doc.get("status") or "").upper()
+    if v not in _ALLOWED_MARKER_VERDICTS or doc.get("zero_errors") is False:
         return _result("compile_audit", "13", "FAIL", "compile_errors",
-                       f"PAPER_COMPILE.json verdict={v}, zero_errors={doc.get('zero_errors')!r}")
+                       f"PAPER_COMPILE.json verdict={v!r}, zero_errors={doc.get('zero_errors')!r}")
     try:
         warnings = int(doc.get("warnings") or 0)
     except (TypeError, ValueError):
         warnings = 0
     has_warnings = bool(warnings) or (doc.get("zero_warnings") is False)
-    flags = _runstate(ws).get("flags") or {}
-    discipline = flags.get("discipline", "strict")
+    discipline = _discipline(ws)
     if has_warnings and discipline == "strict":
         return _result("compile_audit", "13", "FAIL", "compile_warnings_strict",
                        f"compile warnings present (warnings={warnings}, zero_warnings={doc.get('zero_warnings')!r}) under discipline=strict")
@@ -772,8 +837,109 @@ def gate_compile_audit(ws: Path, opts) -> dict:
                    f"{len(_manuscript_inputs(ws))} manuscript input(s)")
 
 
+def _blindspot_cap(ws: Path) -> tuple[float | None, str]:
+    """Mirror kernel/sciforge/gates.py::_blindspot_cap for Phase 14 review_gate."""
+    bp = _find_verdict(ws, "BLINDSPOT_CHECK.json")
+    if bp is None:
+        bf = ws / ".sciforge" / "audits" / "BLINDSPOT_CHECK.json"
+        bp = bf if bf.is_file() else None
+    if bp is None:
+        return None, ""
+    doc = _read_json(bp)
+    if not isinstance(doc, dict):
+        return 5.0, "BLINDSPOT_CHECK.json unreadable"
+    if doc.get("effective_score_cap") is not None:
+        try:
+            return float(doc["effective_score_cap"]), "explicit blindspot cap"
+        except (TypeError, ValueError):
+            pass
+    if int(doc.get("fatal_unresolved", 0) or 0) > 0:
+        return 5.0, f"fatal_unresolved={doc.get('fatal_unresolved')}"
+    clear = {"checked_clear", "not_applicable", "pass", "resolved", "clear", "ok"}
+    modes = doc.get("failure_modes_checked") or []
+    fatal_hits = [
+        str(m.get("mode") or "?") for m in modes
+        if isinstance(m, dict)
+        and str(m.get("severity") or "").lower() == "fatal"
+        and str(m.get("verdict") or "").lower() not in clear
+    ]
+    if fatal_hits:
+        return 5.0, f"unresolved fatal blindspot(s): {', '.join(fatal_hits[:3])}"
+    severe_hits = [
+        str(m.get("mode") or "?") for m in modes
+        if isinstance(m, dict)
+        and str(m.get("severity") or "").lower() == "severe"
+        and str(m.get("verdict") or "").lower() not in clear
+    ]
+    if severe_hits:
+        return 6.0, f"unresolved severe blindspot(s): {', '.join(severe_hits[:3])}"
+    return None, ""
+
+
+def _rebuttal_plan_completed(plan: dict) -> bool:
+    if not isinstance(plan, dict):
+        return False
+    st = str(plan.get("status") or "").strip().lower()
+    if st in ("completed", "done", "executed", "addressed", "resolved", "pass"):
+        return True
+    if st in ("pending", "seeded", "open"):
+        return False
+    resps = plan.get("responses")
+    if isinstance(resps, list) and len(resps) > 0:
+        return True
+    tasks = plan.get("tasks")
+    if isinstance(tasks, list) and tasks:
+        return all(
+            isinstance(t, dict)
+            and str(t.get("status") or "").strip().lower() in ("completed", "done", "executed", "skipped")
+            for t in tasks
+        )
+    return False
+
+
+def gate_review_gate(ws: Path, opts) -> dict:
+    """Phase 14 mechanical gate: mirror kernel/sciforge/gates.py::review_gate."""
+    rv_path = _find_verdict(ws, "REVIEW_STATE.json")
+    if rv_path is None:
+        rank = _current_rank(ws)
+        if rank is None or rank < _rank("14"):
+            return _result("review_gate", "14", "SKIP", "no_review_state_yet",
+                           "REVIEW_STATE.json not written yet")
+        return _result("review_gate", "14", "FAIL", "review_state_absent",
+                       "REVIEW_STATE.json absent although run reached phase 14")
+    rv = _read_json(rv_path)
+    if not isinstance(rv, dict):
+        return _result("review_gate", "14", "FAIL", "review_state_unreadable",
+                       f"{rv_path.relative_to(ws)} is not valid JSON")
+    try:
+        raw_score = float(rv.get("last_score") or 0.0)
+    except (TypeError, ValueError):
+        raw_score = 0.0
+    cap, cap_reason = _blindspot_cap(ws)
+    eff = min(raw_score, cap) if cap is not None else raw_score
+    if eff < 6.0:
+        return _result("review_gate", "14", "FAIL", "review_score_below_bar",
+                       f"effective_score={eff} < 6.0 ({cap_reason or 'below review bar'})")
+    meta = rv.get("meta_review") if isinstance(rv.get("meta_review"), dict) else {}
+    pending_rebuttal = (
+        str(meta.get("decision") or "").upper() == "PENDING_REBUTTAL"
+        or bool(rv.get("rebuttal_required"))
+    )
+    if pending_rebuttal:
+        rp_path = ws / ".sciforge" / "audits" / "REBUTTAL_PLAN.json"
+        rp = _read_json(rp_path) if rp_path.is_file() else None
+        if not isinstance(rp, dict):
+            return _result("review_gate", "14", "FAIL", "rebuttal_plan_missing_or_unreadable",
+                           "rebuttal_required/PENDING_REBUTTAL without readable REBUTTAL_PLAN.json")
+        if not _rebuttal_plan_completed(rp):
+            return _result("review_gate", "14", "FAIL", "rebuttal_plan_unexecuted",
+                           "REBUTTAL_PLAN.json is still an unexecuted seed/placeholder under PENDING_REBUTTAL")
+    return _result("review_gate", "14", "PASS", "ok",
+                   f"effective_score={eff}" + (f" (cap={cap})" if cap is not None else ""))
+
+
 def gate_citation_audit(ws: Path, opts) -> dict:
-    """Phase 15 marker gate: CITATION_AUDIT.json must exist with a non-failing verdict."""
+    """Phase 15 marker gate: CITATION_AUDIT.json must exist with an allowlisted passing verdict."""
     p = _find_verdict(ws, "CITATION_AUDIT.json")
     if p is None:
         return _result("citation_audit", "15", "FAIL", "citation_audit_verdict_absent",
@@ -783,10 +949,10 @@ def gate_citation_audit(ws: Path, opts) -> dict:
     if not isinstance(doc, dict):
         return _result("citation_audit", "15", "FAIL", "citation_audit_unreadable",
                        f"{p.relative_to(ws)} is not valid JSON")
-    v = str(doc.get("verdict") or "PASS").upper()
-    if v in ("FAIL", "BLOCKED", "ERROR"):
+    v = str(doc.get("verdict") or doc.get("status") or "").upper()
+    if v not in _ALLOWED_MARKER_VERDICTS:
         return _result("citation_audit", "15", "FAIL", "citation_audit_verdict_fail",
-                       f"CITATION_AUDIT.json verdict={v}")
+                       f"CITATION_AUDIT.json non-passing verdict={v!r}")
     return _result("citation_audit", "15", "PASS", "ok", str(p.relative_to(ws)))
 
 
@@ -1011,6 +1177,7 @@ GATES = [
     ("gap_gate", "4broad", gate_gap_gate),
     ("citation_relevance", "4broad", gate_citation_relevance),
     ("registry_hash", "5", gate_registry_hash),
+    ("formal_verifier", "6a", gate_formal_verifier),
     ("security_scan", "6b/6c", gate_security_scan),
     ("dep_gate", "6b/6c", gate_dep_gate),
     ("integrity_monitor", "6b/6c", gate_integrity_monitor),
@@ -1025,9 +1192,12 @@ GATES = [
     ("figure_style", "11", gate_figure_style),
     ("quality_gate", "12", gate_quality_gate),
     ("fantasy_gate", "12", gate_fantasy_gate),
+    ("idea_viability", "12", gate_idea_viability),
+    ("metric_unity", "12", gate_metric_unity),
     ("claim_witness", "13", gate_claim_witness),
     ("leakage_scan", "13", gate_leakage_scan),
     ("compile_audit", "13", gate_compile_audit),
+    ("review_gate", "14", gate_review_gate),
     ("citation_audit", "15", gate_citation_audit),
     ("citation_support", "15", gate_citation_support),
     ("doi_gate", "15", gate_doi_gate),
