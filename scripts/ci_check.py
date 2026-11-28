@@ -516,11 +516,64 @@ def check_environment(root: Path) -> tuple[bool, list[str]]:
             "every installed package silently becomes unimportable",
             f"fix: ln -sfn \"$(command -v python{abi})\" .venv/bin/python",
         ])
+    # The .venv is healthy — but is it the interpreter we are RUNNING under?
+    # Everything above validates `.venv/bin/python`; nothing checked whether
+    # THIS process can run the suite. So `python3 scripts/ci_check.py` on a
+    # system interpreter reports `environment: PASS` and then fails
+    # plotting-module and test-suite with no stated cause, which reads as two
+    # unrelated breakages instead of one wrong-interpreter invocation.
+    #
+    # Compare sys.prefix, NOT the resolved executable: `.venv/bin/python` is a
+    # symlink to the very same homebrew binary the system interpreter uses, so
+    # both resolve identically and an executable-path test cannot tell them
+    # apart. What differs is sys.prefix — the venv's own directory when the
+    # venv is active, the framework's when it is not.
+    # (The reverse must stay legal: no .venv at all is normal for CI
+    # containers, handled by the early return above.)
+    in_venv = False
+    try:
+        in_venv = Path(sys.prefix).resolve() == venv.resolve()
+    except OSError:
+        in_venv = False
+    if not in_venv:
+        missing = _missing_suite_deps()
+        if missing:
+            return (False, [
+                f"ci_check is running under {sys.executable} (prefix "
+                f"{sys.prefix}), which lacks {', '.join(missing)} — but a "
+                "healthy .venv is present",
+                f"use: {venv.name}/bin/python scripts/ci_check.py  (that "
+                f"interpreter is Python {version} with {pkg_count} packages)",
+                "the two FAILs below (plotting-module, test-suite) are this "
+                "single cause, not separate defects",
+            ])
+        return (True, [
+            f".venv interpreter healthy: Python {version} ({py})",
+            site_note,
+            f"ci_check is running under {sys.executable} (not the venv, but "
+            "it has the suite's dependencies)",
+        ])
     return (True, [
         f".venv interpreter healthy: Python {version} ({py})",
         site_note,
         f"ci_check is running under {sys.executable}",
     ])
+
+
+# What the two interpreter-sensitive legs need. Kept as import names so the
+# message can name exactly what is absent rather than saying "dependencies".
+_SUITE_DEPS = ("pytest", "matplotlib", "numpy")
+
+
+def _missing_suite_deps() -> list[str]:
+    """Suite deps the RUNNING interpreter cannot import."""
+    out = []
+    for name in _SUITE_DEPS:
+        try:
+            __import__(name)
+        except ImportError:
+            out.append(name)
+    return out
 
 
 def check_test_suite(root: Path) -> tuple[bool, list[str]]:
