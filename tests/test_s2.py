@@ -173,8 +173,8 @@ def _ledger(**over):
            "metric": {"name": "acc", "direction": "maximize"},
            "plans": [{"id": f"A{i}", "component": f"c{i}", "hypothesis": "h",
                       "metric": "acc", "status": "executed"} for i in range(1, 6)],
-           "results": [{"plan": "A1", "prev_value": 1.0, "new_value": 0.4,
-                        "decision": "REFINE"}],
+           "results": [{"plan": f"A{i}", "prev_value": 1.0, "new_value": 0.4,
+                        "decision": "REFINE"} for i in range(1, 6)],
            "current_best": 1.0}
     doc.update(over)
     return doc
@@ -182,15 +182,22 @@ def _ledger(**over):
 
 def test_ablation_validate():
     assert ablation.validate(_ledger()) == []
+    # incomplete execution: 5 plans with only 1 executed result must fail
+    partial = _ledger(results=[{"plan": "A1", "prev_value": 1.0, "new_value": 0.4, "decision": "REFINE"}])
+    assert any("no entry in results" in p for p in ablation.validate(partial))
+    # explicit skip with skip_reason is permitted
+    plans_with_skip = _ledger()["plans"]
+    plans_with_skip[-1] = {**plans_with_skip[-1], "status": "skipped", "skip_reason": "infeasible on toy grid"}
+    assert ablation.validate(_ledger(plans=plans_with_skip, results=_ledger()["results"][:4])) == []
     # plan count out of range
     assert any("out of range" in p for p in ablation.validate(_ledger(plans=_ledger()["plans"][:3])))
     # decision violating the strict rule
-    bad = _ledger(results=[{"plan": "A1", "prev_value": 1.0, "new_value": 0.9,
-                            "decision": "GOOD"}])
+    bad = _ledger(results=[{"plan": f"A{i}", "prev_value": 1.0, "new_value": 0.9,
+                            "decision": "GOOD"} for i in range(1, 6)])
     assert any("violates the strict rule" in p for p in ablation.validate(bad))
     # monotonicity: current_best regressed below best GOOD
-    mono = _ledger(results=[{"plan": "A1", "prev_value": 0.5, "new_value": 0.9,
-                             "decision": "GOOD"}], current_best=0.5)
+    mono = _ledger(results=[{"plan": f"A{i}", "prev_value": 0.5, "new_value": 0.9,
+                             "decision": "GOOD"} for i in range(1, 6)], current_best=0.5)
     assert any("monotone" in p for p in ablation.validate(mono))
 
 
@@ -659,9 +666,9 @@ def test_rep_compile_and_offplan_loopback(tmp_path: Path):
     g = PhaseGraph()
     r = rep.compile_rep(tmp_path, g)
     assert any(o["phase"] == "6c" for o in r["objectives"])
-    assert "2" in r["fallbacks"]  # L3 loopback declared on phase 2
+    assert "3" in r["fallbacks"]  # L3 loopback declared on phase 3 (novelty-check)
     assert rep.check_plan(tmp_path)["status"] == "PASS"
-    fb = rep.fallback_consumed(tmp_path, "2", "L3")
+    fb = rep.fallback_consumed(tmp_path, "3", "L3")
     assert fb["status"] == "PASS"
     off = rep.fallback_consumed(tmp_path, "99", "LX")
     assert off["status"] == "FAIL" and "OFF-PLAN" in off["note"]

@@ -72,14 +72,28 @@ def test_the_venv_interpreter_reports_environment_pass():
 # a dep-less interpreter must name the cause instead of passing silently
 # ---------------------------------------------------------------------------
 
+def _missing_suite_deps(python: str) -> list[str]:
+    missing = []
+    for dep in ("pytest", "matplotlib", "numpy"):
+        proc = subprocess.run(
+            [python, "-c", f"import {dep}"],
+            capture_output=True, text=True, timeout=60,
+        )
+        if proc.returncode != 0:
+            missing.append(dep)
+    return missing
+
+
 def test_a_dep_less_interpreter_fails_the_environment_leg_with_the_cause():
     """The bug: environment said PASS while the suite could not run at all."""
     for python in (str(Path(sys.executable)), "/opt/homebrew/bin/python3.14"):
         if not Path(python).exists() or _has_suite_deps(python):
             continue
+        missing = _missing_suite_deps(python)
+        assert missing
         proc = _run(python)
         assert "environment           FAIL" in proc.stdout, proc.stdout[-2000:]
-        for dep in ("pytest", "matplotlib", "numpy"):
+        for dep in missing:
             assert dep in proc.stdout, (dep, proc.stdout[-2000:])
         assert ".venv/bin/python scripts/ci_check.py" in proc.stdout, proc.stdout[-2000:]
         assert "single cause" in proc.stdout, proc.stdout[-2000:]

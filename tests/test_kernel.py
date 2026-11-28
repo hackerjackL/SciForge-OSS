@@ -1072,7 +1072,9 @@ def test_external_wait_approval_excluded(tmp_path: Path):
     k.appr.request("idea-pick", "3", {"digest": "x"}, k.rs)
     # backdate the OPEN event 10 min — the event log is the only clock
     lines = (tmp_path / ".sciforge" / "events.ndjson").read_text().splitlines()
-    ev = json.loads(lines[-1]); ev["ts"] -= 600; lines[-1] = json.dumps(ev)
+    ev = json.loads(lines[-1]); ev["ts"] -= 600
+    ev["hash"] = state.event_hash(ev)
+    lines[-1] = json.dumps(ev)
     (tmp_path / ".sciforge" / "events.ndjson").write_text("\n".join(lines) + "\n")
     w = external_wait_seconds(tmp_path)
     assert w > 550, w

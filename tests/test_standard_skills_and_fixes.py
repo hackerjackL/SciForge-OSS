@@ -100,6 +100,25 @@ def test_export_agentskills_profile_is_self_contained(tmp_path: Path, skill_name
     assert (tmp_path / "out" / "SHA256SUMS").is_file()
 
 
+def test_exported_intake_triage_runs_standalone_outside_repo(tmp_path: Path):
+    exp_out = tmp_path / "exported"
+    rep = skills_tool.export_skills(
+        REPO_ROOT, exp_out, skill_names=["intake-triage"], profile="agentskills"
+    )
+    assert rep["ok"], rep["errors"]
+    script = exp_out / "intake-triage" / "scripts" / "intake_triage.py"
+    assert script.is_file()
+    ws = tmp_path / "user_ws"
+    ws.mkdir()
+    (ws / "problem.md").write_text("Test standalone intake triage.", encoding="utf-8")
+    p = subprocess.run(
+        [sys.executable, str(script), str(ws), "--write"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert p.returncode == 0, p.stderr + p.stdout
+    assert (ws / ".sciforge" / "audits" / "INTAKE_MANIFEST.json").is_file()
+
+
 def test_export_portable_md_all_skills_zero_errors_and_no_script_fences(tmp_path: Path):
     out_dir = tmp_path / "portable"
     rep = skills_tool.export_skills(

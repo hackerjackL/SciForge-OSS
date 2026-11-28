@@ -46,13 +46,17 @@ PRIMARY_BY_PHASE = {
     "6a": "skills/support/theory-derivation/SKILL.md",
     "6b": "skills/support/experiment-execution/SKILL.md",
     "6c": "skills/support/experiment-execution/SKILL.md",
+    "10": "skills/support/result-to-claim/SKILL.md",
 }
 SANDBOX = "skills/meta-skills/dynamic-sandbox/SKILL.md"
 TOOLING = "skills/meta-skills/dynamic-tooling/SKILL.md"
+LADDER = "skills/support/experiment-ladder/SKILL.md"
+ABLATION = "skills/support/ablation-planner/SKILL.md"
 EXPECTED_CO_SKILLS = {
     "6a": [PRIMARY_BY_PHASE["6a"], SANDBOX],
-    "6b": [PRIMARY_BY_PHASE["6b"], SANDBOX, TOOLING],
-    "6c": [PRIMARY_BY_PHASE["6c"], SANDBOX, TOOLING],
+    "6b": [PRIMARY_BY_PHASE["6b"], SANDBOX, TOOLING, LADDER],
+    "6c": [PRIMARY_BY_PHASE["6c"], SANDBOX, TOOLING, LADDER],
+    "10": [PRIMARY_BY_PHASE["10"], ABLATION],
 }
 
 # The 26-node topology, pinned. Adding or dropping a node is a decision with
@@ -122,7 +126,7 @@ def test_co_skill_declarations_are_consistent():
 def test_only_6a_6b_6c_declare_co_skills():
     g = _graph()
     declared = [pid for pid in g.order if len(bundle.phase_skills(g.phases[pid])) > 1]
-    assert sorted(declared) == ["6a", "6b", "6c"]
+    assert sorted(declared) == ["10", "6a", "6b", "6c"]
 
 
 # ---------------- 2. the bundle carries the co-skills ----------------
@@ -177,7 +181,7 @@ def test_scope_rulings_come_from_the_graph_not_from_code():
 def test_skills_pack_stages_co_skills_into_the_frozen_snapshot():
     ws = Path(tempfile.mkdtemp())
     man = skills_pack.stage(ws, EXPECTED_CO_SKILLS["6b"])
-    assert set(man) == {"experiment-execution", "dynamic-sandbox", "dynamic-tooling"}
+    assert set(man) == {"experiment-execution", "dynamic-sandbox", "dynamic-tooling", "experiment-ladder"}
     for rel in EXPECTED_CO_SKILLS["6b"]:
         sid = (REPO_ROOT / rel).parent.name
         assert (ws / ".sciforge" / "skills-snapshot" / sid / "SKILL.md").is_file()
@@ -189,19 +193,12 @@ def test_skills_pack_stages_co_skills_into_the_frozen_snapshot():
     assert skills_pack.verify(ws)["integrity"] == "FAIL"
 
 
-def test_skills_pack_stage_has_no_production_caller():
-    """Recorded, not fixed: `stage()` is reachable only from this test and
-    tests/test_kernel.py. `cli.py` calls `verify()`, which therefore always
-    answers NOT_STAGED in a real run because nothing ever stages. Wiring the
-    frozen snapshot into the production path is a separate decision and is
-    deliberately NOT made here."""
-    callers = []
-    for py in REPO_ROOT.rglob("*.py"):
-        if any(part.startswith(".") for part in py.parts) or "tests" in py.parts:
-            continue
-        if "skills_pack.stage(" in py.read_text(errors="replace"):
-            callers.append(py.relative_to(REPO_ROOT).as_posix())
-    assert callers == [], f"stage() gained a production caller: {callers}"
+def test_skills_pack_has_production_start_and_step_callers():
+    """Kernel.start() stages frozen skills and Kernel.step() verifies them."""
+    pipeline_src = (REPO_ROOT / "kernel" / "sciforge" / "pipeline.py").read_text(encoding="utf-8")
+    assert "skills_pack.stage(" in pipeline_src
+    assert "skills_pack.verify(" in pipeline_src
+    assert "skills_snapshot_tampered" in pipeline_src
 
 
 # ---------------- 4/5. routing and node count: zero regression ----------------
