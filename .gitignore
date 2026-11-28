@@ -108,3 +108,9 @@ runs/LESSONS_INDEX.jsonl
 # history across machines. It survives workspace deletion by design.
 runs/PRODUCTION_LEDGER.jsonl
 runs/MEMORY_FACTS.jsonl
+
+# Repo-level literature lookup cache: `litcache.DEFAULT_DB` recreates it on
+# demand (`db.parent.mkdir(parents=True, exist_ok=True)`), so a fresh clone
+# works without it. It was tracked by mistake and made `git status` permanently
+# dirty — the cache changes on every run, so tracking it only ever adds churn.
+.sciforge-cache/
