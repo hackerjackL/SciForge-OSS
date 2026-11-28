@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SciForge-OSS single CI entry point (python3 stdlib only, zero deps).
 
-Runs five checks and prints a PASS/FAIL summary table:
+Runs seven checks and prints a PASS/FAIL summary table:
 
   0. environment          `.venv/bin/python` must actually run: a dangling
                           interpreter symlink (e.g. the target interpreter
@@ -16,8 +16,9 @@ Runs five checks and prints a PASS/FAIL summary table:
                           targets must exist on disk. Anchors (#...) are
                           stripped; http(s)/mailto/etc. links are ignored.
   2. version-consistency  package.json "version" must equal CITATION.cff
-                          "version:" and every semver mentioned on
-                          version-bearing lines of README.md / README.zh.md.
+                          "version:", .atomcode-plugin/plugin.json "version",
+                          and every semver mentioned on version-bearing lines
+                          of README.md / README.zh.md.
   3. node-count          kernel/config/phasegraph.json is counted and every
                           prose claim of the pipeline's node count ("26-node
                           DAG", "26 节点") anywhere in the repo's Markdown —
@@ -26,10 +27,12 @@ Runs five checks and prints a PASS/FAIL summary table:
                           files with nothing comparing them to the executable
                           topology, so adding or dropping a phase left every
                           one of them silently stale.
-  4. plotting-module      py_compile the four plotting modules, then run
+  4. skills-standard      validates all 29 SKILL.md frontmatters against the
+                          agentskills.io spec, discovery sync, and CLI parity.
+  5. plotting-module      py_compile the four plotting modules, then run
                           `render_figure.py --doctor` and require exit 0
                           (non-zero => toolchain DEGRADED => CI failure).
-  5. test-suite           the repo's own gates, executed end-to-end:
+  6. test-suite           the repo's own gates, executed end-to-end:
                           pytest tests/ (missing pytest => FAIL with hint),
                           validate_verdicts.py on the e2e mock-verdict
                           fixture, and security_scan.py --self-test.
@@ -233,6 +236,13 @@ def check_version_consistency(root: Path) -> tuple[bool, list[str]]:
             problems.append("CITATION.cff: no 'version:' line found")
     else:
         problems.append("CITATION.cff: not found")
+
+    plugin_json = root / ".atomcode-plugin" / "plugin.json"
+    if plugin_json.is_file():
+        try:
+            found[".atomcode-plugin/plugin.json"] = [str(json.loads(plugin_json.read_text())["version"])]
+        except (OSError, ValueError, KeyError) as exc:
+            problems.append(f".atomcode-plugin/plugin.json: cannot read version ({exc})")
 
     for readme in ("README.md", "README.zh.md"):
         path = root / readme

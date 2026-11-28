@@ -25,6 +25,11 @@ RECIPES (each locks geometry, fonts, palette, legend, error semantics):
     heatmap          matrix + Layer-2 colormap + colorbar + optional cell values
     hist-dist        overlaid step histograms/densities per group (alpha-locked)
     forest-plot      effect sizes + CI whiskers + zero line + pooled diamond
+    raincloud        half-violin KDE + inner box/IQR + jittered raw points
+    calibration      reliability/ROC curve + identity diagonal + score annotation
+    pareto           dual-metric scatter + non-dominated Pareto frontier
+    confusion        Layer-2 confusion matrix + normalized pct/count contrast cells
+    waterfall        ablation marginal delta waterfall (baseline -> steps -> final)
     panel-grid       compose sub-recipes into (a)(b)(c) panels, one shared theme
 
 Every recipe calls sciforge_style.apply_matplotlib_style() first (dopamine
@@ -486,6 +491,195 @@ def _write_panel_manifest(fig, axes, spec, outdir):
             }]
     (outdir / "panel_layout.json").write_text(
         json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@recipe("raincloud")
+def _raincloud(spec, outdir):
+    """Half-violin KDE + inner boxplot + raw points per group (numpy-only KDE)."""
+    fig, ax = _fig(spec)
+    groups = spec["groups"]  # [{"name": str, "values": [float]}]
+    rng = np.random.default_rng(int(spec.get("seed", 42)))
+    names = []
+    for idx, g in enumerate(groups):
+        vals = np.asarray(g["values"], float)
+        vals = vals[np.isfinite(vals)]
+        names.append(str(g["name"]))
+        if len(vals) == 0:
+            continue
+        sty = st.series_style(idx)
+        base_x = float(idx)
+        # Silverman rule bandwidth for pure-numpy Gaussian KDE
+        std = float(np.std(vals)) or 1e-3
+        bw = max(1.06 * std * (len(vals) ** (-0.2)), 1e-3)
+        grid = np.linspace(float(vals.min()) - 1.5 * bw, float(vals.max()) + 1.5 * bw, 120)
+        diffs = (grid[:, None] - vals[None, :]) / bw
+        dens = np.mean(np.exp(-0.5 * diffs * diffs), axis=1) / (bw * np.sqrt(2.0 * np.pi))
+        dens = dens / (float(dens.max()) or 1.0) * 0.34
+        ax.fill_betweenx(grid, base_x, base_x + dens, color=sty["color"], alpha=0.35, lw=0)
+        ax.plot(base_x + dens, grid, color=sty["color"], lw=st.LINEWIDTH["primary"])
+        q25, med, q75 = np.percentile(vals, [25, 50, 75])
+        ax.plot([base_x - 0.08, base_x - 0.08], [float(vals.min()), float(vals.max())],
+                color=st.TOKENS["ink-soft"], lw=st.LINEWIDTH["secondary"])
+        ax.add_patch(plt.Rectangle((base_x - 0.14, q25), 0.12, max(q75 - q25, 1e-6),
+                                   facecolor=sty["color"], edgecolor=st.TOKENS["ink"],
+                                   linewidth=0.8, alpha=0.85, zorder=3))
+        ax.plot([base_x - 0.14, base_x - 0.02], [med, med],
+                color=st.TOKENS["ink"], lw=st.LINEWIDTH["primary"], zorder=4)
+        jitter = rng.uniform(-0.24, -0.17, size=len(vals))
+        ax.scatter(base_x + jitter, vals, s=18, color=sty["color"],
+                   edgecolor=st.TOKENS["ink"], linewidth=0.4, alpha=0.75, zorder=3)
+    ax.set_xticks(range(len(names)))
+    ax.set_xticklabels(names)
+    _finish(fig, ax, spec, outdir)
+
+
+@recipe("calibration")
+def _calibration(spec, outdir):
+    """Reliability / ROC calibration curve with identity diagonal."""
+    fig, ax = _fig(spec)
+    diag = np.linspace(0.0, 1.0, 50)
+    ax.plot(diag, diag, color=st.TOKENS["ink-soft"], lw=st.LINEWIDTH["secondary"],
+            ls="--", label=spec.get("diag_label", "Perfect"))
+    for i, s in enumerate(spec["series"]):
+        sty = st.series_style(i)
+        x = np.asarray(s["x"], float)
+        y = np.asarray(s["y"], float)
+        lbl = _err_label(s, s.get("stat"))
+        if s.get("metric_text"):
+            lbl = f"{lbl} ({s['metric_text']})"
+        ax.plot(x, y, marker=sty["marker"], ms=st.MARKER_SIZE_MIN,
+                lw=st.LINEWIDTH["primary"], color=sty["color"], label=lbl)
+        if s.get("err"):
+            st.add_error_band(ax, x, y, np.asarray(s["err"], float), sty["color"])
+    ax.set_xlim(0.0, 1.02)
+    ax.set_ylim(0.0, 1.02)
+    _finish(fig, ax, spec, outdir)
+
+
+@recipe("pareto")
+def _pareto(spec, outdir):
+    """Dual-metric scatter with automatically computed non-dominated Pareto frontier."""
+    fig, ax = _fig(spec)
+    pts = list(spec["points"])  # [{"name": str, "x": float, "y": float}]
+    min_x = bool(spec.get("minimize_x", True))
+    min_y = bool(spec.get("minimize_y", True))
+
+    xs = np.array([float(p["x"]) for p in pts], float)
+    ys = np.array([float(p["y"]) for p in pts], float)
+
+    def _dom(a_idx: int, b_idx: int) -> bool:
+        bx_better = (xs[b_idx] <= xs[a_idx]) if min_x else (xs[b_idx] >= xs[a_idx])
+        by_better = (ys[b_idx] <= ys[a_idx]) if min_y else (ys[b_idx] >= ys[a_idx])
+        strict = (
+            (xs[b_idx] < xs[a_idx] if min_x else xs[b_idx] > xs[a_idx])
+            or (ys[b_idx] < ys[a_idx] if min_y else ys[b_idx] > ys[a_idx])
+        )
+        return bool(bx_better and by_better and strict)
+
+    frontier_idx = [i for i in range(len(pts)) if not any(_dom(i, j) for j in range(len(pts)) if i != j)]
+    frontier_idx.sort(key=lambda idx: xs[idx])
+    dom_idx = [i for i in range(len(pts)) if i not in set(frontier_idx)]
+
+    if dom_idx:
+        ax.scatter(xs[dom_idx], ys[dom_idx], s=42, color=st.TOKENS["ink-soft"],
+                   edgecolor=st.TOKENS["ink"], linewidth=0.5, alpha=0.65,
+                   label="Dominated", zorder=2)
+    if frontier_idx:
+        fx, fy = xs[frontier_idx], ys[frontier_idx]
+        ax.plot(fx, fy, color=st.TOKENS["blue"], lw=st.LINEWIDTH["primary"],
+                ls="-", label="Pareto Frontier", zorder=3)
+        ax.scatter(fx, fy, s=64, marker="D", color=st.TOKENS["blue"],
+                   edgecolor=st.TOKENS["ink"], linewidth=0.8, zorder=4)
+        for idx in frontier_idx:
+            ax.annotate(str(pts[idx]["name"]), (xs[idx], ys[idx]),
+                        xytext=(4, 5), textcoords="offset points",
+                        fontsize=st.NATURE_FLOOR["annotation"])
+    _finish(fig, ax, spec, outdir)
+
+
+@recipe("confusion")
+def _confusion(spec, outdir):
+    """Normalized confusion matrix with Layer-2 colormap and contrast-safe labels."""
+    st.apply_matplotlib_style()
+    size = spec.get("size", "single")
+    w, h = SIZE_FIGSIZE[size]()
+    fig, ax = plt.subplots(figsize=(w, h))
+    raw = np.asarray(spec["matrix"], float)
+    norm = bool(spec.get("normalize", True))
+    if norm:
+        row_sums = raw.sum(axis=1, keepdims=True)
+        row_sums = np.where(row_sums == 0, 1.0, row_sums)
+        disp = raw / row_sums
+    else:
+        disp = raw
+    cmap = spec.get("colormap", "viridis")
+    if cmap not in st.LAYER2_COLORMAPS:
+        raise ValueError(f"colormap must be one of {st.LAYER2_COLORMAPS}")
+    im = ax.imshow(disp, cmap=cmap, aspect="equal",
+                   vmin=0.0 if norm else None, vmax=1.0 if norm else None)
+    cbar = fig.colorbar(im, ax=ax, pad=0.02)
+    cbar.set_label(spec.get("cbar_label", "Proportion" if norm else "Count"))
+    cbar.ax.tick_params(labelsize=st.NATURE_FLOOR["tick_label"])
+
+    mid = (float(np.nanmin(disp)) + float(np.nanmax(disp))) / 2.0
+    for r in range(raw.shape[0]):
+        for c in range(raw.shape[1]):
+            txt = f"{disp[r, c] * 100:.1f}%\n({int(raw[r, c])})" if norm else f"{raw[r, c]:.0f}"
+            ax.text(c, r, txt, ha="center", va="center",
+                    fontsize=max(7, st.NATURE_FLOOR["annotation"] - 1),
+                    color="#FFFFFF" if disp[r, c] < mid else "#000000")
+    labels = spec.get("labels") or [f"C{i}" for i in range(raw.shape[0])]
+    ax.set_xticks(range(len(labels))); ax.set_xticklabels(labels, fontsize=st.NATURE_FLOOR["tick_label"])
+    ax.set_yticks(range(len(labels))); ax.set_yticklabels(labels, fontsize=st.NATURE_FLOOR["tick_label"])
+    ax.set_xlabel(spec.get("x_label", "Predicted"))
+    ax.set_ylabel(spec.get("y_label", "Actual"))
+    if spec.get("title"):
+        ax.set_title(spec["title"], fontsize=st.NATURE_FLOOR["title"])
+    _fit_yticklabels(fig, ax)
+    _finish(fig, ax, {**spec, "legend": False}, outdir)
+
+
+@recipe("waterfall")
+def _waterfall(spec, outdir):
+    """Ablation marginal contribution waterfall chart."""
+    fig, ax = _fig(spec)
+    steps = list(spec["steps"])  # [{"label": str, "value": float, "kind": "total|delta"}]
+    xs = np.arange(len(steps))
+    labels = []
+    running = 0.0
+    vals_lo, vals_hi = [], []
+    for idx, step in enumerate(steps):
+        lbl = str(step["label"])
+        labels.append(lbl)
+        val = float(step["value"])
+        kind = str(step.get("kind", "delta" if 0 < idx < len(steps) - 1 else "total"))
+        if kind == "total":
+            bottom, height = 0.0, val
+            running = val
+            color = st.TOKENS["teal"]
+        else:
+            bottom = running if val >= 0 else running + val
+            height = abs(val)
+            running += val
+            color = st.TOKENS["green"] if val >= 0 else st.TOKENS["crimson"]
+        ax.bar(idx, height, bottom=bottom, width=0.58, color=color,
+               edgecolor=st.TOKENS["ink"], linewidth=0.8, zorder=3)
+        top_y = bottom + height
+        vals_lo.append(min(bottom, 0.0))
+        vals_hi.append(top_y)
+        txt = f"{val:.3f}" if kind == "total" else f"{val:+.3f}"
+        ax.text(idx, top_y, f" {txt}", ha="center", va="bottom",
+                fontsize=st.NATURE_FLOOR["annotation"])
+        if idx < len(steps) - 1:
+            ax.plot([idx + 0.29, idx + 0.71], [running, running],
+                    color=st.TOKENS["ink-soft"], lw=st.LINEWIDTH["secondary"], ls=":")
+    hi = max(vals_hi) if vals_hi else 1.0
+    lo = min(vals_lo) if vals_lo else 0.0
+    span = max(hi - lo, 0.1)
+    ax.set_ylim(lo - 0.04 * span, hi + 0.16 * span)
+    ax.set_xticks(xs)
+    ax.set_xticklabels(labels)
+    _finish(fig, ax, {**spec, "legend": False}, outdir)
 
 
 @recipe("panel-grid")

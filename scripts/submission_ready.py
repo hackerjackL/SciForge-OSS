@@ -340,6 +340,15 @@ def _cap_tier_for_doi(tier: str, audit: dict) -> str:
     return tier
 
 
+def _cap_tier_for_panel(tier: str, panel_independence: dict | None) -> str:
+    """A homogeneous or non-distinct review panel cannot yield READY."""
+    if tier == "READY" and isinstance(panel_independence, dict):
+        if panel_independence.get("status") in ("homogeneous_degraded", "host_mode") or \
+                panel_independence.get("adjudicator_distinct") is False:
+            return "MINOR_REV"
+    return tier
+
+
 def check(ws: Path, *, offline: bool = False, doi_db=None,
           doi_budget_s: float = 120.0, doi_resolver=None,
           doi_probe=None) -> dict:
@@ -376,11 +385,12 @@ def check(ws: Path, *, offline: bool = False, doi_db=None,
                 pass
     if v.returncode != 0:
         hard.append("registered verdicts incomplete")
-    # --- hard: s2 gate battery
+    # --- hard: s2 gate battery + metric unity
     for script, label in (("scripts/s2_ladder_gate.py", "ladder"),
                           ("scripts/s2_ablation_gate.py", "ablation"),
                           ("scripts/s2_audit.py", "audit"),
-                          ("scripts/leakage_scan.py", "leakage")):
+                          ("scripts/leakage_scan.py", "leakage"),
+                          ("scripts/metric_unity_gate.py", "metric_unity")):
         if _run(script, ws) != 0:
             hard.append(f"{label} gate fails")
     # --- hard: strict DOI gate, ONLINE by default (v1.7.3). Offline/no-network
@@ -483,21 +493,38 @@ def check(ws: Path, *, offline: bool = False, doi_db=None,
     if len(kinds) < 3:
         soft.append(f"{len(kinds)} visual grammars (< 3)")
     # --- soft: review bar
+    panel_ind = None
     try:
         rv = json.loads((ws / ".sciforge" / "verdicts" / "REVIEW_STATE.json").read_text())
         score = float(rv.get("last_score") or 0)
         if score < 6:
             soft.append(f"review score {score} < 6 boundary")
-        elif score < 8 and not (ws / ".sciforge" / "audits" / "REBUTTAL_PLAN.json").exists():
-            soft.append("score < 8 without a documented rebuttal round")
-        # v1.7.4: surface the panel-independence disclosure. A homogeneous panel
-        # ("cross-model" review that is one model sampled N times, including the
-        # shipped default where review/adjudication/grading share one model) is a
-        # weaker guarantee, not a defect — so it is disclosed, never counted as a
-        # soft item. Scoring it as soft would make the default configuration
-        # permanently unable to reach READY.
+        elif score < 8:
+            rp_file = ws / ".sciforge" / "audits" / "REBUTTAL_PLAN.json"
+            if not rp_file.exists():
+                soft.append("score < 8 without a documented rebuttal round")
+            else:
+                meta_dec = str(((rv.get("meta_review") or {}) if isinstance(rv.get("meta_review"), dict) else {}).get("decision") or "").upper()
+                if meta_dec == "PENDING_REBUTTAL" or rv.get("rebuttal_required"):
+                    try:
+                        rp = json.loads(rp_file.read_text())
+                        st = str(rp.get("status") or "").lower()
+                        tasks = rp.get("tasks") or []
+                        done_tasks = (
+                            bool(tasks)
+                            and all(isinstance(t, dict) and str(t.get("status") or "").lower() in ("completed", "done", "executed", "skipped") for t in tasks)
+                        )
+                        completed = st in ("completed", "done", "executed", "addressed", "resolved", "pass") or bool(rp.get("responses")) or done_tasks
+                        if not completed:
+                            soft.append("score < 8 with unexecuted REBUTTAL_PLAN.json placeholder")
+                    except Exception:
+                        soft.append("score < 8 with unreadable REBUTTAL_PLAN.json")
+        # v1.7.4+: surface panel-independence disclosure cleanly (never in `soft`)
+        # and cap READY -> MINOR_REV when the panel is homogeneous/host_mode or the
+        # chair adjudicator is not distinct.
         pi = rv.get("panel_independence")
         if isinstance(pi, dict):
+            panel_ind = pi
             status = pi.get("status")
             if status and status != "heterogeneous":
                 code = f"review_panel_{status}"
@@ -511,6 +538,17 @@ def check(ws: Path, *, offline: bool = False, doi_db=None,
                 disclosures.append("review_panel_independence_unreported")
     except Exception:
         soft.append("REVIEW_STATE.json missing")
+    # --- soft: citation Layer 3 degradation check
+    cit_file = ws / ".sciforge" / "verdicts" / "CITATION_AUDIT.json"
+    if cit_file.is_file():
+        try:
+            cit = json.loads(cit_file.read_text())
+            if cit.get("verification_depth") == "2-layer-degraded":
+                if "citation_layer3_degraded" not in disclosures:
+                    disclosures.append("citation_layer3_degraded")
+                soft.append("citation audit ran in 2-layer-degraded mode (Semantic Scholar Layer 3 unavailable)")
+        except Exception:
+            pass
     # --- soft: hygiene
     if _run("scripts/workspace_hygiene.py", ws) != 0:
         soft.append("workspace hygiene fails")
@@ -522,15 +560,17 @@ def check(ws: Path, *, offline: bool = False, doi_db=None,
     else:
         tier = "MAJOR_REV"
     pre_cap_tier = tier
-    tier = _cap_tier_for_doi(tier, doi_audit)
+    post_doi_tier = _cap_tier_for_doi(tier, doi_audit)
+    tier = _cap_tier_for_panel(post_doi_tier, panel_ind)
     return {"tier": tier, "hard": hard, "soft": soft,
             "disclosures": disclosures,
             "doi_verification": {
                 "mode": doi_audit.get("mode"),
                 "problems": doi_audit.get("problems", [])[:20],
                 "stats": doi_audit.get("stats", {}),
-                "tier_capped": tier != pre_cap_tier,
+                "tier_capped": post_doi_tier != pre_cap_tier,
             },
+            "panel_tier_capped": tier != post_doi_tier,
             "pages": pages, "abstract_words": words, "abstract_numbers": nums,
             "figures": len(figs), "visual_grammars": sorted(k for k in kinds if k),
             "claim_mode": claim_mode}

@@ -84,7 +84,8 @@ def main(argv=None) -> int:
 
     p_ev = sub.add_parser("evolve", help="RSI skill-library evolution (S15, needs kernel/config/evolve.json)")
     p_ev.add_argument("--workspace", type=Path, required=True, help="archive dir with completed runs")
-    p_ev.add_argument("--proposes", type=Path, required=True, help="patches JSON (from `evolve-analyze`)")
+    p_ev.add_argument("--proposes", type=Path, required=False, default=None,
+                      help="optional patches JSON (defaults to signals extracted from --workspace archives)")
     p_ev.add_argument("--budget", type=int, default=8, help="max candidate expansions")
     p_ev.add_argument("--algorithm", choices=["puct", "openevolve"], default="puct")
     p_ev.add_argument("--fast", action="store_true",
@@ -176,6 +177,37 @@ def main(argv=None) -> int:
     p_sota.add_argument("--legs", type=Path, default=None,
                         help="JSON {bench: {score, ci:[lo,hi]}} (record)")
     p_sota.add_argument("--note", default="")
+
+    p_tr = sub.add_parser("tournament", help="pairwise Elo tournament + proximity dedup over candidate ideas/drafts")
+    p_tr.add_argument("--workspace", type=Path, required=True)
+    p_tr.add_argument("--candidates", type=Path, default=None,
+                      help="JSON list of candidate objects (default .sciforge/refine-logs/CANDIDATES.json)")
+    p_tr.add_argument("--out", type=Path, default=None)
+
+    p_fw = sub.add_parser("flywheel-export", help="export deduplicated flywheel cases JSONL from archive/workspace")
+    p_fw.add_argument("--archive", type=Path, default=None, help="archive root of run workspaces")
+    p_fw.add_argument("--workspace", type=Path, default=None, help="single run workspace")
+    p_fw.add_argument("--out", type=Path, required=True, help="output JSONL path")
+
+    p_pd = sub.add_parser("profile-data", help="Ouroboros-compatible adaptive dataset profiling or discovery plan")
+    p_pd.add_argument("--workspace", type=Path, required=True)
+    p_pd.add_argument("--data", type=Path, default=None, help="dataset file or directory")
+    p_pd.add_argument("--target", default=None, help="optional target column name")
+
+    p_rf = sub.add_parser("recommend-figures", help="deterministic per-section figure recipe & engine recommender")
+    p_rf.add_argument("--workspace", type=Path, required=True)
+
+    p_cv = sub.add_parser("check-viability", help="pre-writing ScientistTwo idea viability & exhaustion check")
+    p_cv.add_argument("--workspace", type=Path, required=True)
+    p_cv.add_argument("--write-postmortem", action="store_true")
+
+    p_mu = sub.add_parser("check-metric-unity", help="cross-artifact table/figure/ladder/result numeric unity gate")
+    p_mu.add_argument("--workspace", type=Path, required=True)
+
+    p_in = sub.add_parser("intake", help="intake triage: census + request ledger + phase routing -> INTAKE_MANIFEST.json")
+    p_in.add_argument("--workspace", type=Path, required=True)
+    p_in.add_argument("--write", action="store_true", help="persist INTAKE_MANIFEST.json + INTAKE_REPORT.md")
+    p_in.add_argument("--validate", action="store_true", help="validate an existing manifest")
 
     a = ap.parse_args(argv)
 
@@ -402,6 +434,84 @@ def main(argv=None) -> int:
                                         legs, note=a.note)
             print(json.dumps(rec, indent=2, ensure_ascii=False))
         return 0
+    if a.cmd == "tournament":
+        from . import review as review_mod
+        cand_path = a.candidates or (a.workspace / ".sciforge" / "refine-logs" / "CANDIDATES.json")
+        if not cand_path.is_file():
+            print(json.dumps({"error": f"missing candidates file: {cand_path}"}))
+            return 2
+        cands = json.loads(cand_path.read_text(encoding="utf-8"))
+        k = Kernel(a.workspace)
+        res = review_mod.tournament_review(k.providers(), cands)
+        out_p = a.out or (a.workspace / ".sciforge" / "audits" / "TOURNAMENT_RANKING.json")
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+    if a.cmd == "flywheel-export":
+        from . import memory as mem
+        if a.workspace is not None:
+            res = mem.export_run_flywheel(a.workspace, a.out)
+        else:
+            archive = a.archive or (Path(__file__).resolve().parents[2] / "runs")
+            res = mem.export_flywheel_cases(archive, a.out)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+    if a.cmd == "profile-data":
+        import subprocess as _sp
+        script = Path(__file__).resolve().parents[2] / "scripts" / "data_profiler.py"
+        cmd = [sys.executable, str(script), str(a.workspace), "--json"]
+        if a.data is not None:
+            cmd.extend(["--data", str(a.data)])
+        if a.target is not None:
+            cmd.extend(["--target", a.target])
+        p = _sp.run(cmd, capture_output=True, text=True)
+        if p.stdout:
+            print(p.stdout.strip())
+        if p.stderr:
+            print(p.stderr.strip(), file=sys.stderr)
+        return p.returncode
+    if a.cmd == "recommend-figures":
+        import subprocess as _sp
+        script = Path(__file__).resolve().parents[2] / "scripts" / "plotting" / "recommend_figures.py"
+        p = _sp.run([sys.executable, str(script), str(a.workspace), "--json"], capture_output=True, text=True)
+        if p.stdout:
+            print(p.stdout.strip())
+        if p.stderr:
+            print(p.stderr.strip(), file=sys.stderr)
+        return p.returncode
+    if a.cmd == "check-viability":
+        import subprocess as _sp
+        script = Path(__file__).resolve().parents[2] / "scripts" / "idea_viability_gate.py"
+        cmd = [sys.executable, str(script), str(a.workspace), "--json"]
+        if a.write_postmortem:
+            cmd.append("--write-postmortem")
+        p = _sp.run(cmd, capture_output=True, text=True)
+        if p.stdout:
+            print(p.stdout.strip())
+        if p.stderr:
+            print(p.stderr.strip(), file=sys.stderr)
+        return p.returncode
+    if a.cmd == "intake":
+        import subprocess as _sp
+        script = Path(__file__).resolve().parents[2] / "scripts" / "intake_triage.py"
+        cmd = [sys.executable, str(script), str(a.workspace)]
+        cmd += (["--validate"] if a.validate else []) + (["--write"] if a.write else [])
+        p = _sp.run(cmd, capture_output=True, text=True)
+        if p.stdout:
+            print(p.stdout.strip())
+        if p.stderr:
+            print(p.stderr.strip(), file=sys.stderr)
+        return p.returncode
+    if a.cmd == "check-metric-unity":
+        import subprocess as _sp
+        script = Path(__file__).resolve().parents[2] / "scripts" / "metric_unity_gate.py"
+        p = _sp.run([sys.executable, str(script), str(a.workspace), "--json"], capture_output=True, text=True)
+        if p.stdout:
+            print(p.stdout.strip())
+        if p.stderr:
+            print(p.stderr.strip(), file=sys.stderr)
+        return p.returncode
     return 2
 
 

@@ -84,7 +84,8 @@ def parse_frontmatter(text: str) -> tuple[dict | None, str, list[str]]:
     """Parse agentskills.io YAML frontmatter (stdlib-only).
 
     Returns ``(data_dict_or_None, body_text, errors)``. Supports top-level
-    scalar keys and one level of indented ``metadata:`` string-to-string pairs.
+    scalar keys, multi-line block scalars (``|`` / ``>``), and one level of
+    indented ``metadata:`` string-to-string pairs.
     """
     m = re.match(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, re.S)
     if not m:
@@ -94,11 +95,39 @@ def parse_frontmatter(text: str) -> tuple[dict | None, str, list[str]]:
     data: dict = {}
     errors: list[str] = []
     in_metadata = False
+    block_key: str | None = None
+    block_style: str = ""
+    block_lines: list[str] = []
+
+    def _flush_block() -> None:
+        nonlocal block_key, block_style, block_lines
+        if block_key is not None:
+            joined = (
+                "\n".join(ln for ln in block_lines).strip()
+                if block_style.startswith("|")
+                else " ".join(ln.strip() for ln in block_lines if ln.strip()).strip()
+            )
+            data[block_key] = joined
+            block_key = None
+            block_style = ""
+            block_lines = []
 
     for idx, line in enumerate(raw.splitlines(), start=2):
+        indent = len(line) - len(line.lstrip(" "))
+        if block_key is not None:
+            if not line.strip():
+                block_lines.append("")
+                continue
+            if indent > 0:
+                if "\t" in line[:indent]:
+                    errors.append(f"line {idx}: tab indentation is not allowed in YAML frontmatter")
+                    continue
+                block_lines.append(line.strip() if not block_style.startswith("|") else line.lstrip(" "))
+                continue
+            _flush_block()
+
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        indent = len(line) - len(line.lstrip(" "))
         if "\t" in line[:indent]:
             errors.append(f"line {idx}: tab indentation is not allowed in YAML frontmatter")
             continue
@@ -117,6 +146,11 @@ def parse_frontmatter(text: str) -> tuple[dict | None, str, list[str]]:
                 data["metadata"] = {}
                 in_metadata = True
                 continue
+            if val in ("|", "|-", ">", ">-"):
+                block_key = key
+                block_style = val
+                block_lines = []
+                continue
             data[key] = _unquote(val)
         else:
             if not in_metadata:
@@ -133,6 +167,7 @@ def parse_frontmatter(text: str) -> tuple[dict | None, str, list[str]]:
                 continue
             data["metadata"][mkey] = _unquote(mval)
 
+    _flush_block()
     return data, body, errors
 
 
@@ -258,8 +293,8 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
 
         body_lines = len(body.splitlines())
         if body_lines > BODY_RECOMMENDED_LINES:
-            warnings.append(
-                f"advisory: {rel} body is {body_lines} lines (> {BODY_RECOMMENDED_LINES} recommended)"
+            errors.append(
+                f"{rel}: body is {body_lines} lines (> {BODY_RECOMMENDED_LINES} max); split details into references/*.md"
             )
 
         # Version drift: a `description` is an INDEX of what the skill does and
@@ -308,13 +343,26 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
             entry = actual_entries.get(sname)
             if entry is None:
                 continue
-            if not entry.exists() or entry.resolve() != expected_target.resolve():
+            if not entry.exists():
                 errors.append(
-                    f"{rel_dir.as_posix()}/{sname}: does not resolve to "
+                    f"{rel_dir.as_posix()}/{sname}: broken discovery entry -> "
                     f"{expected_target.relative_to(root).as_posix()}"
                 )
+            elif entry.is_symlink():
+                if entry.resolve() != expected_target.resolve():
+                    errors.append(
+                        f"{rel_dir.as_posix()}/{sname}: does not resolve to "
+                        f"{expected_target.relative_to(root).as_posix()}"
+                    )
             elif not (entry / "SKILL.md").is_file():
                 errors.append(f"{rel_dir.as_posix()}/{sname}: target lacks SKILL.md")
+            elif (entry / "SKILL.md").read_text(encoding="utf-8", errors="replace") != (
+                expected_target / "SKILL.md"
+            ).read_text(encoding="utf-8", errors="replace"):
+                errors.append(
+                    f"{rel_dir.as_posix()}/{sname}: copied SKILL.md out of sync with "
+                    f"{expected_target.relative_to(root).as_posix()}"
+                )
 
     errors.extend(check_cli_parity(root))
 
@@ -330,17 +378,32 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
     return True, summary + warnings
 
 
-def sync_discovery(root: Path) -> dict:
-    """Create/update flat relative symlinks in ``.agents/skills`` and ``.atomcode/skills``."""
+def _sync_entry(link_path: Path, target_dir: Path, rel_target: str, *, allow_copy: bool = True) -> str:
+    """Place discovery entry via relative symlink, falling back to directory copy on OSError."""
+    try:
+        os.symlink(rel_target, link_path)
+        return "symlink"
+    except OSError:
+        if not allow_copy:
+            raise
+        shutil.copytree(target_dir, link_path)
+        return "copy"
+
+
+def sync_discovery(root: Path, *, mode: str = "auto") -> dict:
+    """Create/update flat relative symlinks (or copies on Windows/non-symlink FS)
+    in ``.agents/skills`` and ``.atomcode/skills``."""
     root = root.resolve()
     sub_skills = discover_sub_skills(root)
     expected = {p.parent.name: p.parent for p in sub_skills}
     report: dict[str, dict] = {}
+    allow_copy = mode in ("auto", "copy")
 
     for rel_dir in DISCOVERY_DIRS:
         ddir = root / rel_dir
         ddir.mkdir(parents=True, exist_ok=True)
         created, updated, removed = [], [], []
+        used_mode = "copy" if mode == "copy" else "symlink"
 
         for entry in sorted(ddir.iterdir()):
             if entry.name.startswith("."):
@@ -355,25 +418,42 @@ def sync_discovery(root: Path) -> dict:
         for name, target_dir in sorted(expected.items()):
             link_path = ddir / name
             rel_target = Path(os.path.relpath(target_dir, ddir)).as_posix()
+            if mode == "copy":
+                if link_path.is_symlink() or link_path.is_file():
+                    link_path.unlink()
+                    updated.append(name)
+                elif link_path.is_dir():
+                    shutil.rmtree(link_path)
+                    updated.append(name)
+                else:
+                    created.append(name)
+                shutil.copytree(target_dir, link_path)
+                continue
             if link_path.is_symlink():
                 if os.readlink(link_path) == rel_target:
                     continue
                 link_path.unlink()
-                os.symlink(rel_target, link_path)
+                used_mode = _sync_entry(link_path, target_dir, rel_target, allow_copy=allow_copy)
                 updated.append(name)
             elif link_path.exists():
+                if link_path.is_dir() and (link_path / "SKILL.md").is_file() and os.name == "nt":
+                    shutil.rmtree(link_path)
+                    used_mode = _sync_entry(link_path, target_dir, rel_target, allow_copy=allow_copy)
+                    updated.append(name)
+                    continue
                 if link_path.is_dir():
                     shutil.rmtree(link_path)
                 else:
                     link_path.unlink()
-                os.symlink(rel_target, link_path)
+                used_mode = _sync_entry(link_path, target_dir, rel_target, allow_copy=allow_copy)
                 updated.append(name)
             else:
-                os.symlink(rel_target, link_path)
+                used_mode = _sync_entry(link_path, target_dir, rel_target, allow_copy=allow_copy)
                 created.append(name)
 
         report[rel_dir.as_posix()] = {
             "total": len(expected),
+            "mode": used_mode,
             "created": created,
             "updated": updated,
             "removed": removed,
@@ -471,6 +551,20 @@ def _format_minimal_frontmatter(text: str) -> str:
     return header + body
 
 
+def _is_sibling_skill_md(root: Path, skill_md: Path, cand: Path) -> bool:
+    """True when `cand` is a DIFFERENT skill's SKILL.md (never inline/recurse into it)."""
+    if cand.name != "SKILL.md" or cand.resolve() == skill_md.resolve():
+        return False
+    try:
+        rel = cand.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return False
+    return rel == "SKILL.md" or any(rel.startswith(f"skills/{b}/") for b in SKILL_BUCKETS)
+
+
+_SCRIPT_BACKTICK_RE = re.compile(r"(?<![A-Za-z0-9_./-])(scripts/[A-Za-z0-9_./-]+\.py)\b")
+
+
 def _destination_rel_for(root: Path, skill_dir: Path, target_file: Path, profile: str) -> str | None:
     """Choose deterministic in-package relative path for a linked file."""
     is_md = target_file.suffix.lower() == ".md"
@@ -480,7 +574,7 @@ def _destination_rel_for(root: Path, skill_dir: Path, target_file: Path, profile
         inside = target_file.relative_to(skill_dir).as_posix()
         if is_md:
             return inside if inside == "SKILL.md" or inside.startswith("references/") else f"references/{inside}"
-        return inside if inside.startswith("assets/") else f"assets/{inside}"
+        return inside
     except ValueError:
         pass
 
@@ -493,16 +587,53 @@ def _destination_rel_for(root: Path, skill_dir: Path, target_file: Path, profile
         if repo_rel.startswith("skills/shared-references/"):
             sub = repo_rel[len("skills/shared-references/"):]
             return f"references/shared/{sub}"
-        if repo_rel.startswith("skills/") and repo_rel.endswith("/SKILL.md"):
-            # Avoid nested SKILL.md inside references/ (can confuse skill scanners)
-            parts = repo_rel.split("/")
-            skill_name = parts[-2] if len(parts) >= 2 else target_file.stem
-            return f"references/skills/{skill_name}.md"
         if repo_rel.startswith("skills/"):
             sub = repo_rel[len("skills/"):]
             return f"references/{sub}"
         return f"references/repo/{repo_rel}"
+    if repo_rel.startswith("scripts/"):
+        return repo_rel
     return f"assets/{repo_rel}"
+
+
+def _vendor_repo_script(root: Path, dst_root: Path, rel_script: str, vendored_assets: list[str]) -> None:
+    src = (root / rel_script).resolve()
+    if not src.is_file():
+        return
+    try:
+        src.relative_to(root)
+    except ValueError:
+        return
+    dst = dst_root / rel_script
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.exists():
+        shutil.copy2(src, dst)
+    if rel_script not in vendored_assets:
+        vendored_assets.append(rel_script)
+    # If script lives inside a package subdir under scripts/ (e.g. scripts/plotting/render_figure.py),
+    # copy sibling helper files in that subdir so relative imports work.
+    if src.parent != (root / "scripts"):
+        for sib in sorted(src.parent.iterdir()):
+            if sib.is_file() and sib.suffix.lower() in (".py", ".json", ".yaml", ".yml", ".txt") and not sib.name.startswith("."):
+                sib_rel = sib.relative_to(root).as_posix()
+                sib_dst = dst_root / sib_rel
+                sib_dst.parent.mkdir(parents=True, exist_ok=True)
+                if not sib_dst.exists():
+                    shutil.copy2(sib, sib_dst)
+                if sib_rel not in vendored_assets:
+                    vendored_assets.append(sib_rel)
+    if rel_script == "scripts/metric_unity_gate.py":
+        _vendor_repo_script(root, dst_root, "scripts/numeric_consistency_gate.py", vendored_assets)
+    if rel_script == "scripts/dep_gate.py":
+        dep_cfg = root / "kernel" / "config" / "dependencies.json"
+        if dep_cfg.is_file():
+            dep_rel = "kernel/config/dependencies.json"
+            dep_dst = dst_root / dep_rel
+            dep_dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dep_dst.exists():
+                shutil.copy2(dep_cfg, dep_dst)
+            if dep_rel not in vendored_assets:
+                vendored_assets.append(dep_rel)
 
 
 def export_one_skill(
@@ -522,16 +653,31 @@ def export_one_skill(
         shutil.rmtree(dst_root)
     dst_root.mkdir(parents=True, exist_ok=True)
 
-    # Queue of (source_path, dest_rel_posix) to process
+    # Queue of (source_path, depth) to process (depth 0 = files inside skill_dir)
     mapped: dict[Path, str] = {skill_md.resolve(): "SKILL.md"}
-    queue: list[Path] = [skill_md.resolve()]
+    queue: list[tuple[Path, int]] = [(skill_md.resolve(), 0)]
     processed: set[Path] = set()
     vendored_refs: list[str] = []
     vendored_assets: list[str] = []
     stripped_non_md: list[str] = []
+    referenced_scripts: set[str] = set()
+
+    # Copy all non-markdown local skill assets directly (e.g. templates/default/main.tex)
+    if profile == "agentskills":
+        for lf in sorted(skill_dir.rglob("*")):
+            if not lf.is_file() or lf.suffix.lower() == ".md":
+                continue
+            if any(part == "__pycache__" or part.startswith(".") for part in lf.relative_to(skill_dir).parts):
+                continue
+            rel_in_skill = lf.relative_to(skill_dir).as_posix()
+            out_lf = dst_root / rel_in_skill
+            out_lf.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(lf, out_lf)
+            if rel_in_skill not in vendored_assets:
+                vendored_assets.append(rel_in_skill)
 
     while queue:
-        src = queue.pop(0)
+        src, depth = queue.pop(0)
         if src in processed:
             continue
         processed.add(src)
@@ -571,22 +717,28 @@ def export_one_skill(
             if not cand.exists():
                 return None
 
+            # Stop transitive cross-skill explosion: sibling SKILL.md files are
+            # installed alongside this skill in the host, never vendored inside references/.
+            if _is_sibling_skill_md(root, skill_md, cand):
+                sib_name = cand.parent.name if cand.parent != root else "sciforge-oss"
+                return f"{label} (sibling skill: `{sib_name}`)"
+
+            try:
+                inside_own_skill = cand.is_relative_to(skill_dir)
+            except AttributeError:
+                inside_own_skill = str(cand).startswith(str(skill_dir))
+
             # Directory link (e.g. templates/, schemas/, or shared-references/)
             if cand.is_dir():
                 rel_note = cand.relative_to(root).as_posix() if str(cand).startswith(str(root)) else decoded
                 if profile == "portable-md":
                     stripped_non_md.append(rel_note)
                     return f"{label} (`{rel_note}`)"
-                # Copy self-contained asset directories (e.g. templates/ or schemas/ containing
-                # non-markdown assets) into assets/, skipping raw unrewritten markdown files.
-                # Broad markdown-only directories (like shared-references/) are referenced inline
-                # since every cited contract file is individually vendored under references/.
                 non_md_files = [f for f in cand.rglob("*") if f.is_file() and f.suffix.lower() != ".md"]
                 if not non_md_files:
                     return f"{label} (`{rel_note}`)"
                 try:
-                    inside_skill = cand.relative_to(skill_dir).as_posix()
-                    dst_dir_rel = inside_skill if inside_skill.startswith("assets/") else f"assets/{inside_skill}"
+                    dst_dir_rel = cand.relative_to(skill_dir).as_posix()
                 except ValueError:
                     dst_dir_rel = f"assets/{rel_note}"
                 dst_dir = dst_root / dst_dir_rel
@@ -604,26 +756,39 @@ def export_one_skill(
 
             target_dst_rel = mapped.get(cand)
             if target_dst_rel is None:
+                # Limit external doc traversal to 1 hop from the skill's own files
+                # so cross-linked shared-references don't transitively pull the entire repo.
+                if depth >= 1 and not inside_own_skill and cand.suffix.lower() != ".json":
+                    rel_note = cand.relative_to(root).as_posix() if str(cand).startswith(str(root)) else decoded
+                    return f"{label} (`{rel_note}`)"
                 target_dst_rel = _destination_rel_for(root, skill_dir, cand, profile)
                 if target_dst_rel is None:
                     rel_note = cand.relative_to(root).as_posix() if str(cand).startswith(str(root)) else decoded
                     stripped_non_md.append(rel_note)
                     return f"{label} (`{rel_note}`)"
                 mapped[cand] = target_dst_rel
-                queue.append(cand)
+                next_depth = 0 if inside_own_skill else depth + 1
+                queue.append((cand, next_depth))
 
             rel_link = posixpath.relpath(target_dst_rel, posixpath.dirname(dst_rel) or ".")
             return f"[{label}]({rel_link}{sep}{frag}{title_part})"
 
         rewritten = _rewrite_markdown_links(raw_text, _transform)
+        if profile == "agentskills":
+            for m_sc in _SCRIPT_BACKTICK_RE.findall(rewritten):
+                referenced_scripts.add(m_sc)
         if profile == "portable-md":
             rewritten = _neutralize_runtime_fences(rewritten)
-            if dst_rel == "SKILL.md" and minimal_frontmatter:
-                rewritten = _format_minimal_frontmatter(rewritten)
+        if dst_rel == "SKILL.md" and minimal_frontmatter:
+            rewritten = _format_minimal_frontmatter(rewritten)
 
         dst_path.write_text(rewritten, encoding="utf-8")
         if dst_rel != "SKILL.md" and dst_rel not in vendored_refs:
             vendored_refs.append(dst_rel)
+
+    if profile == "agentskills":
+        for rel_sc in sorted(referenced_scripts):
+            _vendor_repo_script(root, dst_root, rel_sc, vendored_assets)
 
     # Post-export self-containment verification
     verify_errors = verify_exported_skill(dst_root, profile=profile)
@@ -653,9 +818,14 @@ def verify_exported_skill(skill_root: Path, *, profile: str = "agentskills") -> 
     """
     errors: list[str] = []
     skill_root = skill_root.resolve()
-    if not (skill_root / "SKILL.md").is_file():
+    skill_md = skill_root / "SKILL.md"
+    if not skill_md.is_file():
         return [f"{skill_root}: missing SKILL.md"]
+    fm, _body, fm_errs = parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
+    if fm_errs or not fm or not fm.get("name") or not fm.get("description"):
+        errors.append(f"SKILL.md: invalid frontmatter ({'; '.join(fm_errs) or 'missing name/description'})")
 
+    img_re = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
     for p in sorted(skill_root.rglob("*")):
         rel = p.relative_to(skill_root).as_posix()
         if p.is_symlink():
@@ -666,7 +836,7 @@ def verify_exported_skill(skill_root: Path, *, profile: str = "agentskills") -> 
                 errors.append(f"{rel}: portable-md allows only SKILL.md and references/**/*.md")
         if p.is_file() and p.suffix.lower() == ".md":
             text = p.read_text(encoding="utf-8", errors="replace")
-            # Check no broken or escaping relative links outside fences
+            # Check no broken or escaping relative links (including images) outside fences
             def _check(_label: str, raw_target: str) -> None:
                 tgt = raw_target.strip().split(None, 1)[0].strip("<>")
                 if not tgt or tgt.startswith("#") or tgt.startswith("//") or tgt.lower().startswith(SKIP_SCHEMES):
@@ -685,6 +855,14 @@ def verify_exported_skill(skill_root: Path, *, profile: str = "agentskills") -> 
                 return None
 
             _rewrite_markdown_links(text, _check)
+            in_fence = False
+            for ln in text.splitlines():
+                if ln.lstrip().startswith(("```", "~~~")):
+                    in_fence = not in_fence
+                    continue
+                if not in_fence:
+                    for raw_img in img_re.findall(ln):
+                        _check("img", raw_img)
     return errors
 
 
@@ -759,7 +937,8 @@ def main(argv: list[str] | None = None) -> int:
     p_chk = sub.add_parser("check", help="validate all SKILL.md files, discovery sync, and CLI parity")
     p_chk.add_argument("--json", action="store_true")
 
-    p_sync = sub.add_parser("sync", help="sync flat .agents/skills and .atomcode/skills symlinks")
+    p_sync = sub.add_parser("sync", help="sync flat .agents/skills and .atomcode/skills discovery")
+    p_sync.add_argument("--mode", choices=["auto", "symlink", "copy"], default="auto")
     p_sync.add_argument("--json", action="store_true")
 
     p_exp = sub.add_parser("export", help="export standalone self-contained Agent Skill package(s)")
@@ -798,13 +977,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.cmd == "sync":
-        rep = sync_discovery(args.repo_root)
+        rep = sync_discovery(args.repo_root, mode=args.mode)
         if args.json:
             print(json.dumps(rep, indent=2, ensure_ascii=False))
         else:
             for d, info in rep.items():
                 print(
-                    f"synced {d}: total={info['total']} "
+                    f"synced {d} ({info.get('mode', 'symlink')}): total={info['total']} "
                     f"created={len(info['created'])} updated={len(info['updated'])} "
                     f"removed={len(info['removed'])}"
                 )

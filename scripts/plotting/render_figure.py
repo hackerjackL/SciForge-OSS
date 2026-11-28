@@ -41,6 +41,7 @@ Exit codes: 0 = success, 2 = palette/contract violation, 3 = tool error,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -973,6 +974,8 @@ def main() -> int:
                     default="auto")
     ap.add_argument("--layout", default=None,
                     help="d2: dagre|elk|tala  /  graphviz: dot|neato|fdp|...")
+    ap.add_argument("--data-source", type=Path, default=None,
+                    help="optional experiment data file to hash into figure_audit.json")
     ap.add_argument("--dpi", type=int, default=300)
     ap.add_argument("--pad", type=int, default=60)
     ap.add_argument("--width-preset", default=None,
@@ -1093,6 +1096,22 @@ def main() -> int:
     # embedded audit (single-entry pipeline: audit runs inside this tool)
     rep = figure_audit.audit_figure(outdir)
     report = rep.to_json()
+    ds_path = args.data_source
+    if ds_path is None and engine == "recipe":
+        try:
+            ds_raw = json.loads(src.read_text(encoding="utf-8")).get("data_source")
+            if ds_raw:
+                cand_ds = Path(ds_raw)
+                ds_path = cand_ds if cand_ds.is_absolute() else (src.parent / cand_ds)
+        except Exception:
+            ds_path = None
+    if ds_path is not None and ds_path.is_file():
+        h = hashlib.sha256()
+        with open(ds_path, "rb") as dfh:
+            for chunk in iter(lambda: dfh.read(65536), b""):
+                h.update(chunk)
+        report["source_data_path"] = str(ds_path)
+        report["source_data_sha256"] = f"sha256:{h.hexdigest()}"
     (outdir / "figure_audit.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     verdict = report["verdict"]
