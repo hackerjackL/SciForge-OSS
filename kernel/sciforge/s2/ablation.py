@@ -115,9 +115,18 @@ def validate(doc: dict) -> list[str]:
                 problems.append(f"result {pid}: GOOD declared without strict improvement")
 
     executed = [p for p in plans if str(p.get("id")) in by_plan]
-    for p in executed:
-        if p.get("status") not in (None, "executed", "refined", "planned"):
-            problems.append(f"plan {p.get('id')}: unknown status {p.get('status')!r}")
+    for p in plans:
+        pid = str(p.get("id") or "")
+        st = p.get("status")
+        if st not in (None, "executed", "refined", "planned", "skipped"):
+            problems.append(f"plan {pid}: unknown status {st!r}")
+            continue
+        if pid not in by_plan:
+            if st == "skipped":
+                if not str(p.get("skip_reason") or "").strip():
+                    problems.append(f"plan {pid}: status 'skipped' requires non-empty 'skip_reason'")
+            else:
+                problems.append(f"plan {pid}: planned ablation has no entry in results (and is not skipped)")
 
     # monotone ledger: current_best must equal the best GOOD outcome seen
     current = doc.get("current_best")

@@ -396,7 +396,7 @@ def run_record(ws: Path) -> dict:
     if not events.get("present"):
         unverified.append("no_kernel_event_log")
     if events.get("chain") and not events["chain"]["ok"]:
-        unverified.append("event_chain_broken")
+        unverified.append(_event_trust_reason(events["chain"]))
     if not budget.get("present"):
         unverified.append("no_budget_record")
     if not verdicts["n"]:

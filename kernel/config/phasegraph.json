@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "source_contract": "skills/orchestrator/auto-pipeline/SKILL.md v1.7.2 (26-node DAG)",
-  "comment": "Executable encoding of the pipeline: knowledge stays in skills/ (Markdown), control lives here. Gates run as code at boundaries; all 13 loop-backs of the contract's Loop-Back Integrity Registry are encoded here (L1, L2 at 2.5; L3 at 2; L4 at 5; L5, L6 at 6b; L7 at 6c; L8 at 7; L9 at 8; L10, L11, L13 at 14; L12 at 13) and enforced by the kernel. `loopback` (singular) is a phase's primary/legacy block and is what rep.py compiles into REP fallbacks; `loopback_alt` carries the additional blocks declared on the same phase. A block that declares `condition` is condition-gated (it fires only when its mechanical predicate holds); a block without one fires on any FAIL/WARN verdict, which is the pre-v1.8 behaviour. A block that declares `shared: \"ba\"` (L7, L11) is charged to the globally shared BA pool in RUN_BUDGET.json instead of a private counter — see the loopback_budget_ownership invariant. The `ba` sub-block nested inside L10's `loopback` is REP declaration only (rep.compile_rep reads it); the engine never reads it. CO-SKILLS (v1.8.1): a phase may need more than one skill contract. `skill` stays the single-string primary and remains the only field the kernel's phase_entered event and every pre-v1.8.1 consumer reads; `skills` is the full load list and MUST carry the primary as its first entry (bundle.phase_skills falls back to `skill` when `skills` is absent, so a phase that declares neither is simply kernel-native). Phases 6a/6b/6c declare co-skills this way — dynamic-sandbox everywhere, dynamic-tooling at 6b/6c — because those skills are already named as references by theory-derivation (Step 10 Notify Downstream) and experiment-execution (toy-mode execution + See Also), so the wiring existed in prose and nowhere executable. The node count is unchanged at 26: adding nodes would break the pinned nxt(\"6\") routing and the seven-plus prose claims of \"26-node\", and the sandbox capability is already mandatory (execution.sandbox_cmd builds the Seatbelt/bwrap profile and security_scan gates it, smoke_gate replays it at 6c), so a dedicated sandbox node would either re-execute or idle. dynamic-tooling contradicts dep_gate as written; that conflict is resolved explicitly in skill_scopes below rather than left implicit.",
+  "comment": "Executable encoding of the pipeline: knowledge stays in skills/ (Markdown), control lives here. Gates run as code at boundaries; all 13 loop-backs of the contract's Loop-Back Integrity Registry are encoded here (L1, L2 at 2.5; L3 at 3; L4 at 5; L5, L6 at 6b; L7 at 6c; L8 at 7; L9, L9_BA at 8; L10, L11, L13 at 14; L12 at 13) and enforced by the kernel. `loopback` (singular) is a phase's primary/legacy block and is what rep.py compiles into REP fallbacks; `loopback_alt` carries the additional blocks declared on the same phase. A block that declares `condition` is condition-gated (it fires only when its mechanical predicate holds); a block without one fires on any FAIL/WARN verdict, which is the pre-v1.8 behaviour. A block that declares `shared: \"ba\"` (L5-KILL, L7, L9_BA, L11) is charged to the globally shared BA pool in RUN_BUDGET.json instead of a private counter — see the loopback_budget_ownership invariant. The `ba` sub-block nested inside L9/L10's `loopback` is REP declaration only (rep.compile_rep reads it); the engine never reads it. CO-SKILLS (v1.8.1): a phase may need more than one skill contract. `skill` stays the single-string primary and remains the only field the kernel's phase_entered event and every pre-v1.8.1 consumer reads; `skills` is the full load list and MUST carry the primary as its first entry (bundle.phase_skills falls back to `skill` when `skills` is absent, so a phase that declares neither is simply kernel-native). Phases 6a/6b/6c/10 declare co-skills this way — dynamic-sandbox at 6a/6b/6c, dynamic-tooling at 6b/6c, experiment-ladder at 6b/6c, and ablation-planner at 10. The node count is unchanged at 26.",
   "effort_limits": {
     "lite": {
       "wall_clock_seconds_max": 43200,
@@ -85,12 +85,6 @@
         "check": "file",
         "path": "literature/GAP_REPORT.md"
       },
-      "loopback": {
-        "id": "L3",
-        "on": "no_survivor",
-        "target": "2",
-        "budget": 1
-      },
       "next": "2.5"
     },
     {
@@ -130,6 +124,12 @@
       "name": "novelty-check",
       "skill": "skills/meta-skills/novelty-check/SKILL.md",
       "mode": "MUST",
+      "loopback": {
+        "id": "L3",
+        "on": "no_survivor",
+        "target": "3",
+        "budget": 1
+      },
       "next": "4targeted",
       "checkpoint_after": "idea-pick"
     },
@@ -185,7 +185,13 @@
         "skills/meta-skills/dynamic-sandbox/SKILL.md"
       ],
       "mode": "ROUTED",
-      "next": "6b"
+      "next": "6b",
+      "gates": [
+        {
+          "check": "command",
+          "cmd": "formal_verifier"
+        }
+      ]
     },
     {
       "id": "6b",
@@ -194,7 +200,8 @@
       "skills": [
         "skills/support/experiment-execution/SKILL.md",
         "skills/meta-skills/dynamic-sandbox/SKILL.md",
-        "skills/meta-skills/dynamic-tooling/SKILL.md"
+        "skills/meta-skills/dynamic-tooling/SKILL.md",
+        "skills/support/experiment-ladder/SKILL.md"
       ],
       "mode": "ROUTED",
       "loopback": {
@@ -250,7 +257,8 @@
       "skills": [
         "skills/support/experiment-execution/SKILL.md",
         "skills/meta-skills/dynamic-sandbox/SKILL.md",
-        "skills/meta-skills/dynamic-tooling/SKILL.md"
+        "skills/meta-skills/dynamic-tooling/SKILL.md",
+        "skills/support/experiment-ladder/SKILL.md"
       ],
       "mode": "ROUTED",
       "background": true,
@@ -259,7 +267,8 @@
         "on": "BA_FAIL",
         "target": "2",
         "budget": 2,
-        "shared": "ba"
+        "shared": "ba",
+        "kill_path": true
       },
       "next": "7",
       "na_on_skip": [
@@ -310,7 +319,16 @@
         "target": "5",
         "budget": 3
       },
-      "next": "8"
+      "next": "8",
+      "gates": [
+        {
+          "check": "verdict_field",
+          "path": "LEAKAGE_AUDIT.json",
+          "field": "verdict",
+          "op": "!=",
+          "value": "FAIL"
+        }
+      ]
     },
     {
       "id": "8",
@@ -325,10 +343,33 @@
         "ba": {
           "target": "2",
           "budget": 2,
-          "shared": "ba"
+          "shared": "ba",
+          "_role": "REP declaration only; runtime enforcement uses top-level loopback_alt L9_BA."
         }
       },
-      "next": "9"
+      "loopback_alt": [
+        {
+          "id": "L9_BA",
+          "on": "FATAL_BA",
+          "condition": "l9_ba_fallback",
+          "target": "2",
+          "budget": 2,
+          "shared": "ba",
+          "kill_path": true,
+          "action": "BA idea rebirth after L9 logic-verification retries are exhausted",
+          "exhaustion": "BLOCKED + BA_EXHAUSTED"
+        }
+      ],
+      "next": "9",
+      "gates": [
+        {
+          "check": "verdict_field",
+          "path": "LOGIC_VERIFICATION.json",
+          "field": "verdict",
+          "op": "!=",
+          "value": "FAIL"
+        }
+      ]
     },
     {
       "id": "9",
@@ -347,6 +388,10 @@
       "id": "10",
       "name": "result-to-claim",
       "skill": "skills/support/result-to-claim/SKILL.md",
+      "skills": [
+        "skills/support/result-to-claim/SKILL.md",
+        "skills/support/ablation-planner/SKILL.md"
+      ],
       "mode": "MUST",
       "next": "11",
       "gates": [
@@ -389,6 +434,14 @@
         {
           "check": "command",
           "cmd": "fantasy_gate"
+        },
+        {
+          "check": "command",
+          "cmd": "idea_viability"
+        },
+        {
+          "check": "command",
+          "cmd": "metric_unity"
         }
       ]
     },
@@ -401,7 +454,7 @@
         "id": "L12",
         "on": "PAGE_OVERFLOW",
         "target": "12",
-        "budget": -1
+        "budget": 3
       },
       "next": "14",
       "gates": [
@@ -466,6 +519,10 @@
           "field": "last_score",
           "op": ">=",
           "value": 6
+        },
+        {
+          "check": "command",
+          "cmd": "review_gate"
         }
       ]
     },
@@ -599,6 +656,6 @@
     "ba_shared_budget": 2,
     "pivot_budget": 2,
     "kill_checkpoint_default": true,
-    "loopback_budget_ownership": "Two accounting regimes, and the split is deliberate. (1) PRIVATE: L2/L4/L6/L13 count their own rounds from the event log by loopback id (L6 additionally by failure class TIMEOUT/ERROR) and never touch RUN_BUDGET.pivot_count (owned by L5 PIVOT/KILL) or RUN_BUDGET.ba_rounds_used. L13 carries budget 1 although the contract table lists '—', because the same contract's hard rule 1 forbids a budgetless loop-back and its exhaustion exit is BLOCKED; it is NOT a second BA round. (2) SHARED BA: every block declaring shared=\"ba\" (L7 at 6c, L11 at 14) draws on the ONE globally shared pool accounted in RUN_BUDGET.ba_rounds_used/ba_rounds_max (contract hard rule 4: 'the three BA trigger points L7/L9/L11 share a total budget of <=2 rounds ... not 2 rounds each — preventing three BAs from stacking into 6 idle rounds'). A round spent by one BA trigger point is therefore visible to the others, and exhaustion exits as BA_EXHAUSTED. L9's own nested ba branch (phase 8, FATAL -> BA back to Phase 2) is still declared only and never fired — see the phase-8 node."
+    "loopback_budget_ownership": "Two accounting regimes, and the split is deliberate. (1) PRIVATE: L2/L4/L6/L13 count their own rounds from the event log by loopback id (L6 additionally by failure class TIMEOUT/ERROR) and never touch RUN_BUDGET.pivot_count (owned by L5 PIVOT) or RUN_BUDGET.ba_rounds_used. L13 carries budget 1 although the contract table lists '—', because the same contract's hard rule 1 forbids a budgetless loop-back and its exhaustion exit is BLOCKED; it is NOT a second BA round. (2) SHARED BA: every block declaring shared=\"ba\" (L5-KILL on pivot exhaustion or explicit kill, L7 at 6c, L9_BA at 8 after L9 exhaustion, L11 at 14) draws on the ONE globally shared pool accounted in RUN_BUDGET.ba_rounds_used/ba_rounds_max (contract hard rule 4: 'the three BA trigger points L7/L9/L11 share a total budget of <=2 rounds ... not 2 rounds each — preventing three BAs from stacking into 6 idle rounds'). A round spent by one BA trigger point is therefore visible to the others, and exhaustion exits as BA_EXHAUSTED."
   }
 }

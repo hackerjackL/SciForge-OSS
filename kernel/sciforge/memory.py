@@ -210,3 +210,108 @@ def query(index: Path, text: str, k: int = 8, min_sim: float = 0.12) -> list[dic
                 scored.append({**e, "sim": round(s, 3), "vec": None})
     scored.sort(key=lambda x: -x["sim"])
     return scored[:k]
+
+
+def _collect_flywheel_records(run: Path, seen_hashes: set[str]) -> list[dict]:
+    """Collect deduplicated lesson + verified-fact flywheel records from one run."""
+    records: list[dict] = []
+    run_id = run.name
+    for cand in (run / "output" / "LESSONS.json", run / ".sciforge" / "verdicts" / "LESSONS.json"):
+        if not cand.exists():
+            continue
+        try:
+            d = json.loads(cand.read_text())
+        except Exception:
+            continue
+        for bucket in ("what_worked", "verified_proofs", "failed_experiments",
+                       "idea_rollbacks", "code_errors", "lessons"):
+            polarity = "positive" if bucket in ("what_worked", "verified_proofs") else "negative"
+            for item in d.get(bucket, []):
+                if isinstance(item, str):
+                    summary = item.strip()
+                    raw = {"text": summary}
+                elif isinstance(item, dict):
+                    summary = " | ".join(
+                        str(item[k]) for k in ("lesson", "avoid", "fix", "error", "note", "reason", "summary")
+                        if item.get(k)
+                    ).strip() or json.dumps(item, ensure_ascii=False)
+                    raw = item
+                else:
+                    continue
+                if not summary:
+                    continue
+                h = hashlib.sha256(f"{run_id}:{bucket}:{summary}".encode()).hexdigest()
+                if h in seen_hashes:
+                    continue
+                seen_hashes.add(h)
+                records.append({
+                    "schema_version": "1.0",
+                    "kind": "lesson",
+                    "polarity": polarity,
+                    "bucket": bucket,
+                    "run_id": d.get("run_id", run_id),
+                    "text": summary[:800],
+                    "payload": raw,
+                    "hash": f"sha256:{h}",
+                })
+    for fact in harvest_facts(run):
+        h_val = fact.get("hash", "")
+        if h_val and h_val in seen_hashes:
+            continue
+        if h_val:
+            seen_hashes.add(h_val)
+        records.append({
+            "schema_version": "1.0",
+            "kind": fact.get("kind", "claim"),
+            "polarity": "positive",
+            "bucket": "verified_facts",
+            "run_id": fact.get("run_id", run_id),
+            "text": fact.get("text", ""),
+            "payload": fact,
+            "hash": h_val,
+        })
+    return records
+
+
+def _write_flywheel_jsonl(records: list[dict], out: Path, *, runs_scanned: int) -> dict:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    pos = sum(1 for r in records if r["polarity"] == "positive")
+    return {
+        "runs_scanned": runs_scanned,
+        "records": len(records),
+        "positive": pos,
+        "negative": len(records) - pos,
+        "out": str(out),
+    }
+
+
+def export_run_flywheel(ws: Path, out: Path) -> dict:
+    """Export curated flywheel records from a single run workspace."""
+    ws = Path(ws)
+    seen: set[str] = set()
+    records = _collect_flywheel_records(ws, seen) if ws.is_dir() else []
+    return _write_flywheel_jsonl(records, Path(out), runs_scanned=1 if ws.is_dir() else 0)
+
+
+def export_flywheel_cases(archive_dir: Path, out: Path) -> dict:
+    """Export curated flywheel preference/anti-pattern pairs from completed runs.
+
+    Scans runs under ``archive_dir`` for ``LESSONS.json`` (`what_worked`,
+    `failed_experiments`, `idea_rollbacks`, `code_errors`) plus polarity-positive
+    facts from :func:`harvest_facts`, writing a deterministic JSONL dataset to
+    ``out`` for offline evaluation or SFT/DPO data curation.
+    """
+    archive_dir = Path(archive_dir)
+    records: list[dict] = []
+    seen_hashes: set[str] = set()
+    runs_scanned = 0
+    if archive_dir.is_dir():
+        for run in sorted(archive_dir.iterdir()):
+            if not run.is_dir():
+                continue
+            runs_scanned += 1
+            records.extend(_collect_flywheel_records(run, seen_hashes))
+    return _write_flywheel_jsonl(records, Path(out), runs_scanned=runs_scanned)

@@ -4,7 +4,7 @@
 //   init            — scaffold a SciForge project skeleton in a target dir
 //   tools-check     — report which optional toolchain tools are installed
 //   tools-install   — install the optional toolchain (apt/npm, Linux-focused)
-import { execSync, spawn } from "node:child_process";
+import { execSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,8 +28,9 @@ const TOOLS = [
 ];
 
 function have(cmd) {
-  try { execSync(`which ${cmd} 2>/dev/null`, { stdio: "ignore" }); return true; }
-  catch { return false; }
+  const probe = process.platform === "win32" ? "where" : "which";
+  const r = spawnSync(probe, [cmd], { stdio: "ignore" });
+  return r.status === 0;
 }
 
 function cmd_init(target) {
@@ -51,15 +52,17 @@ function cmd_init(target) {
   copyTree("tests");    // v1.3.2: self-verification suite ships with the package
   copyTree("fixtures"); // v1.3.2: e2e fixture workspace (verdict contract pins)
   copyTree("kernel");   // v1.5.0: runtime kernel (control plane; needs Python >= 3.10)
+  copyTree(".atomcode-plugin");
   for (const f of ["AGENT_GUIDE.md", "SKILL.md", "README.md", "LICENSE", "VERSIONING.md", "CITATION.cff", "package.json"]) {
     const s = join(PKG_ROOT, f);
     if (existsSync(s)) copyFileSync(s, join(dst, f));
   }
   const py = findKernelPython();
   if (py) {
-    try {
-      execSync(`"${py.path}" "${join(dst, "scripts", "skills_tool.py")}" --repo-root "${dst}" sync`, { stdio: "ignore" });
-    } catch {}
+    const res = spawnSync(py.path, [join(dst, "scripts", "skills_tool.py"), "--repo-root", dst, "sync"], { stdio: "pipe", encoding: "utf8" });
+    if (res.status !== 0) {
+      console.warn(`[sciforge] warning: skills discovery sync exited ${res.status}: ${(res.stderr || res.stdout || "").trim()}`);
+    }
   }
   console.log(`[sciforge] initialized project skeleton at ${dst}`);
   console.log(`[sciforge] next: cd ${dst} && your-ai-agent (claude/codex/cursor/trae)`);
@@ -117,11 +120,12 @@ function findKernelPython() {
   cands.push("python3");
   if (process.env.CONDA_PREFIX) cands.push(join(process.env.CONDA_PREFIX, "bin/python"));
   for (const c of cands) {
-    try {
-      const v = execSync(`"${c}" -c "import sys; print('.'.join(map(str, sys.version_info[:3]))); sys.exit(0 if sys.version_info>=(3,10) else 1)"`,
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      if (v.trim()) return { path: c, version: v.trim() };
-    } catch {}
+    const res = spawnSync(c, ["-c", "import sys; print('.'.join(map(str, sys.version_info[:3]))); sys.exit(0 if sys.version_info>=(3,10) else 1)"], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (res.status === 0 && (res.stdout || "").trim()) {
+      return { path: c, version: res.stdout.trim() };
+    }
   }
   return null;
 }
@@ -136,7 +140,6 @@ function cmd_run(rest, inherit = true) {
   }
   const env = { ...process.env, SCIFORGE_PY: py.path, PYTHONPATH: join(PKG_ROOT, "kernel") };
   const args = rest.length ? rest : ["--help"];
-  const cmd = `"${py.path}" -m sciforge.cli ${args.map((a) => `"${String(a).replaceAll('"', '\\"')}"`).join(" ")}`;
   if (!inherit) {
     // detached daemon: survives the calling shell
     const child = spawn(py.path, ["-m", "sciforge.cli", ...args], {
@@ -146,11 +149,8 @@ function cmd_run(rest, inherit = true) {
     console.log(`[sciforge] daemon starting pid=${child.pid}`);
     return;
   }
-  try {
-    execSync(cmd, { stdio: "inherit", cwd: process.cwd(), env });
-  } catch (e) {
-    process.exit(e.status ?? 1);
-  }
+  const res = spawnSync(py.path, ["-m", "sciforge.cli", ...args], { stdio: "inherit", cwd: process.cwd(), env });
+  if (res.status !== 0) process.exit(res.status ?? 1);
 }
 
 const [,, sub, ...rest] = process.argv;
@@ -162,17 +162,21 @@ switch (sub) {
   case "gate": case "doctor": case "dispatch": case "jobs": case "evolve": case "submit":
   case "daily": case "cache": case "proxy": case "memory": case "ledger":
   case "evolution-gains": case "fork": case "sota":
+  case "tournament": case "flywheel-export": case "profile-data":
+  case "recommend-figures": case "check-viability": case "check-metric-unity": case "intake":
     cmd_run([sub, ...rest]);
     break;
   case "skills": {
     const py = findKernelPython();
     if (!py) { console.error("[sciforge] skills tool requires Python >= 3.10"); process.exit(1); }
-    const args = rest.length ? rest : ["--help"];
+    const args = rest.length ? [...rest] : ["--help"];
+    const hasRepoRoot = args.some((a) => a === "--repo-root" || a.startsWith("--repo-root="));
+    if (!hasRepoRoot && args[0] !== "--help" && args[0] !== "-h" && existsSync(join(process.cwd(), "skills"))) {
+      args.unshift("--repo-root", process.cwd());
+    }
     const script = join(PKG_ROOT, "scripts", "skills_tool.py");
-    const cmd = `"${py.path}" "${script}" ${args.map((a) => `"${String(a).replaceAll('"', '\\"')}"`).join(" ")}`;
-    try {
-      execSync(cmd, { stdio: "inherit", cwd: process.cwd() });
-    } catch (e) { process.exit(e.status ?? 1); }
+    const res = spawnSync(py.path, [script, ...args], { stdio: "inherit", cwd: process.cwd() });
+    if (res.status !== 0) process.exit(res.status ?? 1);
     break;
   }
   case "serve":
@@ -184,10 +188,8 @@ switch (sub) {
   case "selftest": {
     const py = findKernelPython();
     if (!py) { console.error("[sciforge] no Python >= 3.10 found"); process.exit(1); }
-    try {
-      execSync(`"${py.path}" "${join(PKG_ROOT, "scripts", "ci_check.py")}"`,
-        { stdio: "inherit", cwd: PKG_ROOT });
-    } catch (e) { process.exit(e.status ?? 1); }
+    const res = spawnSync(py.path, [join(PKG_ROOT, "scripts", "ci_check.py")], { stdio: "inherit", cwd: PKG_ROOT });
+    if (res.status !== 0) process.exit(res.status ?? 1);
     break;
   }
   case "--help": case "-h": case undefined:

@@ -39,11 +39,13 @@ def compile_rep(ws: Path, graph: PhaseGraph | None = None) -> dict:
     except Exception:
         pass
     intake = None
-    try:
-        intake = json.loads((ws / ".sciforge" / "verdicts" /
-                             "INTAKE_MANIFEST.json").read_text())
-    except Exception:
-        pass
+    for rel in (Path(".sciforge") / "audits" / "INTAKE_MANIFEST.json",
+                Path(".sciforge") / "verdicts" / "INTAKE_MANIFEST.json"):
+        try:
+            intake = json.loads((ws / rel).read_text())
+            break
+        except Exception:
+            pass
     sig = None
     try:
         sig = json.loads((ws / ".sciforge" / "refine-logs" /

@@ -32,6 +32,8 @@ Output = REVIEW_PANEL.json (feeds REVIEW_STATE.json + the kill-argument gate).
 from __future__ import annotations
 
 import json
+import math
+import re
 import statistics
 import time
 from pathlib import Path
@@ -333,7 +335,16 @@ def adjudicate(reviews: list[dict], *, independence: dict | None = None) -> dict
            "overall": round(statistics.mean(scores), 2) if scores else None,
            "spread": round(spread, 2), "fatal": fatals, "kill_arguments": kills,
            "adjudication_needed": verdict == "ADJUDICATE_REQUIRED",
-           "per_reviewer": {r.get("reviewer", f"#{i}"): {"overall": r.get("overall"), "fatal": len(r.get("fatal", []))} for i, r in enumerate(reviews)}}
+           "per_reviewer": {
+               r.get("reviewer", f"#{i}"): {
+                   "overall": r.get("overall"),
+                   "fatal": len(r.get("fatal", [])),
+                   **({"cost_usd": (r.get("usage") or {}).get("cost_usd")}
+                      if isinstance(r.get("usage"), dict)
+                      and (r.get("usage") or {}).get("cost_usd") is not None else {}),
+               }
+               for i, r in enumerate(reviews)
+           }}
     if independence is not None:
         out["panel_independence"] = independence
         out["independence_warning"] = independence.get("disclosure")
@@ -439,6 +450,173 @@ def _jsonobj(raw: str) -> str:
                         objs.append(raw[i:j + 1]); i = j; break
         i += 1
     for o in objs:
-        if '"overall"' in o or '"decision"' in o or '"score"' in o:
+        if any(k in o for k in ('"overall"', '"decision"', '"score"', '"winner"')):
             return o
     return objs[0] if objs else raw
+
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _cand_tokens(item: dict, key: str) -> set[str]:
+    parts = [str(item.get("title") or ""), str(item.get(key) or ""),
+             str(item.get("claim") or "")]
+    return set(_TOKEN_RE.findall(" ".join(parts).lower()))
+
+
+def proximity_dedup(candidates: list[dict], *, key: str = "summary",
+                    threshold: float = 0.72) -> tuple[list[dict], list[dict]]:
+    """Collapse near-duplicate candidates via token Jaccard similarity.
+
+    AI Co-Scientist §3 (proximity graph): before burning pairwise tournament
+    budget, merge candidates whose text representation overlaps at or above
+    ``threshold``. Deterministic order: earlier candidates act as cluster
+    anchors.
+    """
+    kept: list[dict] = []
+    kept_tokens: list[set[str]] = []
+    merged: list[dict] = []
+    for idx, cand in enumerate(candidates):
+        cid = str(cand.get("id", f"cand_{idx}"))
+        toks = _cand_tokens(cand, key)
+        matched_idx = None
+        matched_sim = 0.0
+        for j, ktoks in enumerate(kept_tokens):
+            union = len(toks | ktoks)
+            sim = (len(toks & ktoks) / union) if union else (1.0 if toks == ktoks else 0.0)
+            if sim >= threshold and sim > matched_sim:
+                matched_idx = j
+                matched_sim = sim
+        if matched_idx is not None:
+            merged.append({
+                "kept_id": str(kept[matched_idx].get("id", f"cand_{matched_idx}")),
+                "merged_id": cid,
+                "similarity": round(matched_sim, 4),
+            })
+        else:
+            kept.append(dict(cand))
+            kept_tokens.append(toks)
+    return kept, merged
+
+
+def elo_tournament(candidates: list[dict], pairs: list[tuple[int, int, str]],
+                   *, k: float = 32.0, initial: float = 1500.0) -> list[dict]:
+    """Compute Elo ratings from pairwise comparisons (AI Co-Scientist).
+
+    Each tuple in ``pairs`` is ``(i, j, outcome)`` where ``i, j`` index
+    ``candidates`` and ``outcome`` is ``"A"`` (i wins), ``"B"`` (j wins), or
+    ``"TIE"``. Returns candidates sorted descending by Elo rating.
+    """
+    n = len(candidates)
+    ratings = [float(initial)] * n
+    stats = [{"wins": 0, "losses": 0, "ties": 0} for _ in range(n)]
+    for i, j, raw_out in pairs:
+        if i == j or not (0 <= i < n and 0 <= j < n):
+            continue
+        out = str(raw_out).strip().upper()
+        if out == "A":
+            sa, sb = 1.0, 0.0
+            stats[i]["wins"] += 1
+            stats[j]["losses"] += 1
+        elif out == "B":
+            sa, sb = 0.0, 1.0
+            stats[i]["losses"] += 1
+            stats[j]["wins"] += 1
+        else:
+            sa = sb = 0.5
+            stats[i]["ties"] += 1
+            stats[j]["ties"] += 1
+        ea = 1.0 / (1.0 + math.pow(10.0, (ratings[j] - ratings[i]) / 400.0))
+        eb = 1.0 - ea
+        ratings[i] += k * (sa - ea)
+        ratings[j] += k * (sb - eb)
+
+    ranked = []
+    for idx, cand in enumerate(candidates):
+        row = dict(cand)
+        row["elo"] = round(ratings[idx], 2)
+        row["wins"] = stats[idx]["wins"]
+        row["losses"] = stats[idx]["losses"]
+        row["ties"] = stats[idx]["ties"]
+        row["_orig_idx"] = idx
+        ranked.append(row)
+    ranked.sort(key=lambda r: (-r["elo"], r["_orig_idx"]))
+    for rank, row in enumerate(ranked, 1):
+        row.pop("_orig_idx", None)
+        row["rank"] = rank
+    return ranked
+
+
+def tournament_review(providers, candidates: list[dict], *,
+                      personas: list[dict] | None = None,
+                      similarity_threshold: float = 0.72,
+                      max_pairs: int = 12,
+                      rubric: str = "") -> dict:
+    """Proximity-deduplicated pairwise Elo tournament across reviewer personas.
+
+    Enforces independent-context comparison and embeds ``panel_independence``
+    so homogeneous or host-mode tournaments cannot masquerade as heterogeneous.
+    """
+    personas = personas or _default_personas(providers)
+    independence = panel_independence(providers, personas)
+    kept, merged = proximity_dedup(candidates, threshold=similarity_threshold)
+    if _providers_host_mode(providers):
+        ranked = elo_tournament(kept, [])
+        return {
+            "mode": "tournament_host_mode",
+            "reason_code": "host_mode",
+            "ranked": ranked,
+            "merged_clusters": merged,
+            "comparisons": [],
+            "panel_independence": independence,
+            "independence_warning": independence.get("disclosure"),
+        }
+    pair_indices = [(i, j) for i in range(len(kept)) for j in range(i + 1, len(kept))]
+    pair_indices = pair_indices[:max(0, int(max_pairs))]
+    comparisons: list[dict] = []
+    outcomes: list[tuple[int, int, str]] = []
+    rubric_block = rubric or _rubric_text()
+    for p_idx, (i, j) in enumerate(pair_indices):
+        persona = personas[p_idx % len(personas)]
+        ca, cb = kept[i], kept[j]
+        system = (
+            "You are an independent scientific tournament judge. Compare Candidate A "
+            "and Candidate B head-to-head on soundness, novelty, and evidence.\n"
+            + rubric_block + f"\nReviewer lens: {persona.get('bias', '')}"
+        )
+        prompt = (
+            f"Candidate A ({ca.get('id', f'cand_{i}')}):\n{json.dumps(ca, ensure_ascii=False)[:12000]}\n\n"
+            f"Candidate B ({cb.get('id', f'cand_{j}')}):\n{json.dumps(cb, ensure_ascii=False)[:12000]}\n\n"
+            'Reply ONLY JSON: {"winner": "A"|"B"|"TIE", "rationale": str}'
+        )
+        winner = "TIE"
+        rationale = ""
+        usage = {}
+        try:
+            text, rec = providers.complete(persona.get("role", "review"), system,
+                                           prompt, temperature=0.1)
+            d = json.loads(_jsonobj(text))
+            raw_w = str(d.get("winner", "TIE")).strip().upper()
+            winner = raw_w if raw_w in ("A", "B", "TIE") else "TIE"
+            rationale = str(d.get("rationale", ""))
+            usage = rec.as_dict()
+        except Exception as e:
+            rationale = f"error: {e}"
+        outcomes.append((i, j, winner))
+        comparisons.append({
+            "a": ca.get("id", f"cand_{i}"),
+            "b": cb.get("id", f"cand_{j}"),
+            "winner": winner,
+            "judge": persona.get("id"),
+            "rationale": rationale,
+            "usage": usage,
+        })
+    ranked = elo_tournament(kept, outcomes)
+    return {
+        "mode": "tournament",
+        "ranked": ranked,
+        "merged_clusters": merged,
+        "comparisons": comparisons,
+        "panel_independence": independence,
+        "independence_warning": independence.get("disclosure"),
+    }

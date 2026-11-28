@@ -523,20 +523,55 @@ def _balanced_obj(raw: str) -> str:
 
 
 # ---------------- pre-flight probe (S13) ----------------
-def probe(domain: Domain, seed: Patch, rng: random.Random, shard: str | None = None) -> dict:
+def _synthesize_corrupt_patch(seed: Patch, ws: Path | None = None) -> Patch:
+    ops = seed.get("ops") or []
+    if ops:
+        first = ops[0]
+        return Patch({"ops": [dict(first, new="###CORRUPT###\n" + str(first.get("new", ""))[:10])]})
+    if ws is not None and (Path(ws) / "skills").is_dir():
+        for cand in sorted((Path(ws) / "skills").rglob("SKILL.md")):
+            try:
+                rel = cand.relative_to(Path(ws)).as_posix()
+                if not editable(rel):
+                    continue
+                txt = cand.read_text(encoding="utf-8", errors="replace")
+                if len(txt) >= 10:
+                    head = txt[:min(40, len(txt))]
+                    return Patch({"ops": [{"path": rel, "old": head,
+                                           "new": "###CORRUPT###\n" + head[:10]}]})
+            except OSError:
+                continue
+    return Patch({"ops": [{"path": "skills/synthetic.md", "old": "", "new": "###CORRUPT###"}]})
+
+
+def _score_probe_candidate(domain: Domain, patch: Patch, shard: str | None,
+                           ws: Path | None, apply_fn, revert_fn) -> dict:
+    if ws is not None and apply_fn is not None and revert_fn is not None and (patch.get("ops") or []):
+        res = apply_fn(ws, patch)
+        try:
+            if not res.get("ok"):
+                return {"score": 0.0, "rejected": res.get("rejected")}
+            return _domain_score(domain, patch, shard)
+        finally:
+            revert_fn(ws, res.get("applied", []))
+    return _domain_score(domain, patch, shard)
+
+
+def probe(domain: Domain, seed: Patch, rng: random.Random, shard: str | None = None,
+          *, ws: Path | None = None, apply_fn=None, revert_fn=None) -> dict:
     """4 checks: discriminates good-vs-corrupt, headroom, stability, repairable errors.
 
     `shard` (optional) scopes the probe battery; the caller passes the SEARCH
     shard for shard-aware domains so the probe never touches held-out problems.
+    When `ws`, `apply_fn`, and `revert_fn` are provided, disk-backed domains
+    (like GateDomain) actually measure the applied seed and corrupted patches
+    instead of scoring the untouched tree twice.
     """
-    corrupt = Patch({"ops": [dict(op, new="###CORRUPT###\n" + op["new"][:10])
-                             for op in seed["ops"]][:1] or []})
-    base = _domain_score(domain, seed, shard)
-    if not corrupt["ops"]:
-        corrupt = Patch({"ops": [dict(seed["ops"][0], old=seed["ops"][0]["new"][:30],
-                                      new=seed["ops"][0]["new"][:10] + "###CORRUPT###")]})
-    bad = _domain_score(domain, corrupt, shard)
-    r1 = _domain_score(domain, seed, shard); r2 = _domain_score(domain, seed, shard)
+    corrupt = _synthesize_corrupt_patch(seed, ws=ws)
+    base = _score_probe_candidate(domain, seed, shard, ws, apply_fn, revert_fn)
+    bad = _score_probe_candidate(domain, corrupt, shard, ws, apply_fn, revert_fn)
+    r1 = _score_probe_candidate(domain, seed, shard, ws, apply_fn, revert_fn)
+    r2 = _score_probe_candidate(domain, seed, shard, ws, apply_fn, revert_fn)
     headroom = (base.get("score", 0) < 0.95)
     discriminates = abs(base.get("score", 0) - bad.get("score", 0)) > 0.05
     stable = abs(r1.get("score", 0) - r2.get("score", 0)) < 0.15
@@ -571,12 +606,12 @@ class PUCT:
 
     def backprop(self, idx: int, score: float):
         n = self.nodes[idx]
-        n["score"] = max(n["score"] or 0.0, score)
-        n["q"] = max(n.get("q") or 0.0, score)
+        n["score"] = score if n["score"] is None else max(n["score"], score)
+        n["q"] = score if n.get("q") is None else max(n["q"], score)
         n["visits"] += 1
         while n.get("parent", -1) >= 0:
             n = self.nodes[n["parent"]]
-            n["q"] = max(n.get("q") or 0.0, score)
+            n["q"] = score if n.get("q") is None else max(n["q"], score)
             n["visits"] += 1
 
 
@@ -640,7 +675,7 @@ class MapElites:
     def insert(self, cand, score, island=None, features=None):
         cx, dv = self._features(cand, features, self.bins)
         b = cx * self.bins + dv
-        isl = self.islands if island is None else island
+        isl = 0 if island is None else int(island) % self.islands
         cell = self.grid[isl % self.islands][b % (self.bins * self.bins)]
         if score > cell["score"]:
             self.grid[isl % self.islands][b % (self.bins * self.bins)] = {
@@ -769,9 +804,19 @@ class EvolutionRun:
         return self._emit(kind, **kw)
 
     def run(self) -> dict:
-        pr = probe(self.domain, self.seed, random.Random(42), shard=self._search_shard)
+        disk_domain = isinstance(self.domain, (GateDomain, HybridDomain))
+        pr = probe(
+            self.domain,
+            self.seed,
+            random.Random(42),
+            shard=self._search_shard,
+            ws=self.ws if disk_domain else None,
+            apply_fn=apply_patch if disk_domain else None,
+            revert_fn=revert_patch if disk_domain else None,
+        )
         self._emit("probe", **pr)
         if not pr["ok"]:
+            self._emit("run_done", status="rejected_scoring")
             return {"status": "rejected_scoring", "probe": pr, "events": str(self.events_path)}
         budget_left = self.budget
         # expand seed first — scored on the search-visible battery only
@@ -814,6 +859,7 @@ class EvolutionRun:
         # ---- held-out verdict (S12) ----
         best_score, best = self._best()  # _best returns (score, candidate)
         held = self._heldout_verdict(best)
+        self._emit("run_done", status="done", best_score=best_score)
         return {"status": "done", "algorithm": self.algorithm,
                 "best_score": best_score, "best_patch": best["ops"] if best else None,
                 "held_out": held, "events": str(self.events_path),
@@ -921,9 +967,10 @@ class EvolutionRun:
 
     def _best(self):
         if self.algorithm == "puct":
-            scored = [(n["score"] or -1, n["candidate"]) for n in self.engine.nodes if n["score"] is not None]
+            scored = [(n["score"] if n["score"] is not None else -1.0, n["candidate"])
+                      for n in self.engine.nodes if n["score"] is not None]
         else:
             scored = [(a["score"], a["candidate"]) for a in self.engine.archive] if self.engine.archive else []
         if not scored:
-            return None, -1
+            return -1.0, None
         return max(scored, key=lambda x: x[0])

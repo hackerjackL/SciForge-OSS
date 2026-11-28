@@ -43,7 +43,31 @@ def _root():
 TIERS = ("strict", "balanced", "lean")
 
 
+def _first_run_started_payload(ws: Path) -> dict | None:
+    """Read only the FIRST `run_started` event payload (tamper-resistant trust source)."""
+    ev_path = Path(ws) / ".sciforge" / "events.ndjson"
+    if not ev_path.is_file():
+        return None
+    try:
+        for line in ev_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            ev = json.loads(line)
+            if isinstance(ev, dict) and ev.get("kind") == "run_started":
+                pl = ev.get("payload")
+                return pl if isinstance(pl, dict) else {}
+    except Exception:
+        return None
+    return None
+
+
 def discipline(ws: Path) -> str:
+    pl = _first_run_started_payload(ws)
+    if pl is not None:
+        t = pl.get("discipline") or (pl.get("flags") or {}).get("discipline")
+        if t in TIERS:
+            return t
     try:
         d = json.loads((Path(ws) / ".sciforge" / "RUNSTATE.json").read_text())
         t = (d.get("data") or d).get("flags", {}).get("discipline")
@@ -104,6 +128,128 @@ def security_scan_script(script_path: Path) -> dict:
 BOUNDARY_PASS = ("PASS", "SKIP", "NOT_APPLICABLE")
 
 
+ALLOWED_MARKER_VERDICTS = frozenset({
+    "PASS", "ACCEPT", "OK", "CLEAN", "SKIP", "NOT_APPLICABLE",
+    "COMPLETED", "SUBMISSION_READY", "READY", "MINOR_REV",
+})
+
+
+def _blindspot_cap(ws: Path) -> tuple[float | None, str]:
+    """Read BLINDSPOT_CHECK.json and derive any effective_score cap.
+    Fatal unresolved blindspot -> cap 5.0; severe unresolved -> cap 6.0.
+    """
+    bp = _find_verdict(ws, "BLINDSPOT_CHECK.json")
+    if bp is None:
+        bf = Path(ws) / ".sciforge" / "audits" / "BLINDSPOT_CHECK.json"
+        bp = bf if bf.is_file() else None
+    if bp is None:
+        return None, ""
+    try:
+        doc = json.loads(bp.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return 5.0, "BLINDSPOT_CHECK.json unreadable"
+    if not isinstance(doc, dict):
+        return 5.0, "BLINDSPOT_CHECK.json is not a JSON object"
+    if "effective_score_cap" in doc and doc["effective_score_cap"] is not None:
+        try:
+            return float(doc["effective_score_cap"]), "explicit blindspot cap"
+        except (TypeError, ValueError):
+            pass
+    if int(doc.get("fatal_unresolved", 0) or 0) > 0:
+        return 5.0, f"fatal_unresolved={doc.get('fatal_unresolved')}"
+    clear = {"checked_clear", "not_applicable", "pass", "resolved", "clear", "ok"}
+    modes = doc.get("failure_modes_checked") or []
+    fatal_hits = [
+        str(m.get("mode") or "?") for m in modes
+        if isinstance(m, dict)
+        and str(m.get("severity") or "").lower() == "fatal"
+        and str(m.get("verdict") or "").lower() not in clear
+    ]
+    if fatal_hits:
+        return 5.0, f"unresolved fatal blindspot(s): {', '.join(fatal_hits[:3])}"
+    severe_hits = [
+        str(m.get("mode") or "?") for m in modes
+        if isinstance(m, dict)
+        and str(m.get("severity") or "").lower() == "severe"
+        and str(m.get("verdict") or "").lower() not in clear
+    ]
+    if severe_hits:
+        return 6.0, f"unresolved severe blindspot(s): {', '.join(severe_hits[:3])}"
+    return None, ""
+
+
+def _rebuttal_plan_completed(plan: dict) -> bool:
+    if not isinstance(plan, dict):
+        return False
+    st = str(plan.get("status") or "").strip().lower()
+    if st in ("completed", "done", "executed", "addressed", "resolved", "pass"):
+        return True
+    if st in ("pending", "seeded", "open"):
+        return False
+    resps = plan.get("responses")
+    if isinstance(resps, list) and len(resps) > 0:
+        return True
+    tasks = plan.get("tasks")
+    if isinstance(tasks, list) and tasks:
+        return all(
+            isinstance(t, dict)
+            and str(t.get("status") or "").strip().lower() in ("completed", "done", "executed", "skipped")
+            for t in tasks
+        )
+    return False
+
+
+def review_gate(ws: Path) -> dict:
+    """Phase 14 mechanical gate: enforce blindspot cap + completed rebuttal."""
+    rv_path = _find_verdict(ws, "REVIEW_STATE.json")
+    if rv_path is None:
+        return {"gate": "review_gate", "status": "FAIL",
+                "note": "REVIEW_STATE.json absent"}
+    try:
+        rv = json.loads(rv_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception as e:
+        return {"gate": "review_gate", "status": "FAIL",
+                "note": f"REVIEW_STATE.json unreadable: {e}"}
+    if not isinstance(rv, dict):
+        return {"gate": "review_gate", "status": "FAIL",
+                "note": "REVIEW_STATE.json is not a JSON object"}
+    try:
+        raw_score = float(rv.get("last_score") or 0.0)
+    except (TypeError, ValueError):
+        raw_score = 0.0
+    cap, cap_reason = _blindspot_cap(ws)
+    eff = min(raw_score, cap) if cap is not None else raw_score
+    if eff < 6.0:
+        return {
+            "gate": "review_gate",
+            "status": "FAIL",
+            "raw_score": raw_score,
+            "cap": cap,
+            "effective_score": eff,
+            "note": f"effective_score={eff} < 6.0 ({cap_reason or 'below review bar'})",
+        }
+    meta = rv.get("meta_review") if isinstance(rv.get("meta_review"), dict) else {}
+    pending_rebuttal = (
+        str(meta.get("decision") or "").upper() == "PENDING_REBUTTAL"
+        or bool(rv.get("rebuttal_required"))
+    )
+    if pending_rebuttal:
+        rp_path = Path(ws) / ".sciforge" / "audits" / "REBUTTAL_PLAN.json"
+        if not rp_path.is_file():
+            return {"gate": "review_gate", "status": "FAIL",
+                    "note": "rebuttal_required/PENDING_REBUTTAL without REBUTTAL_PLAN.json"}
+        try:
+            rp = json.loads(rp_path.read_text(encoding="utf-8", errors="replace"))
+        except Exception as e:
+            return {"gate": "review_gate", "status": "FAIL",
+                    "note": f"REBUTTAL_PLAN.json unreadable: {e}"}
+        if not _rebuttal_plan_completed(rp):
+            return {"gate": "review_gate", "status": "FAIL",
+                    "note": "REBUTTAL_PLAN.json is still an unexecuted seed/placeholder under PENDING_REBUTTAL"}
+    return {"gate": "review_gate", "status": "PASS",
+            "effective_score": eff, "cap": cap}
+
+
 def figure_gates(ws: Path, *, phase: str | None = None) -> dict:
     # Phase 11 runs BEFORE Phase 12 writes paper/main.tex. When paper/main.tex
     # does not exist yet at Phase 11, validate renderer provenance under
@@ -137,7 +283,7 @@ def figure_gates(ws: Path, *, phase: str | None = None) -> dict:
                 continue
             try:
                 ad = json.loads(aud.read_text())
-                if not isinstance(ad, dict) or str(ad.get("verdict", "")).upper() in ("FAIL", "BLOCKED", "ERROR"):
+                if not isinstance(ad, dict) or str(ad.get("verdict", "")).upper() not in ALLOWED_MARKER_VERDICTS:
                     bad.append(f"{fdir.name}: figure_audit verdict={ad.get('verdict') if isinstance(ad, dict) else 'invalid'}")
             except Exception:
                 bad.append(f"{fdir.name}: unreadable figure_audit.json")
@@ -253,12 +399,19 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
     if kind == "hash_match":  # INV-G1: problem anchor unchanged
         hp = ws / gate["path"]
         rs_file = ws / ".sciforge" / "RUNSTATE.json"
-        if not (hp.exists() and rs_file.exists()):
+        if not hp.exists():
             return {"gate": "INV-G1", "status": "FAIL"}
         try:
-            locked = json.loads(rs_file.read_text()).get("problem_hash")
+            import hashlib
+            pl = _first_run_started_payload(ws)
+            locked = (pl or {}).get("problem_hash")
+            if not locked and rs_file.exists():
+                locked = json.loads(rs_file.read_text()).get("problem_hash")
             actual = hp.read_text().strip()
-            return {"gate": "INV-G1", "status": "PASS" if locked and actual == locked else "FAIL"}
+            pf = ws / "PROBLEM.md"
+            file_digest = hashlib.sha256(pf.read_bytes()).hexdigest() if pf.is_file() else actual
+            ok = bool(locked) and actual == locked and file_digest == locked
+            return {"gate": "INV-G1", "status": "PASS" if ok else "FAIL"}
         except Exception as e:
             return {"gate": "INV-G1", "status": "FAIL", "note": str(e)}
     if kind == "command":
@@ -308,6 +461,38 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
             p = run_py("scripts/arb_verify.py", [str(ws)])
             return {"gate": "arb_verify", "status": "PASS" if p.returncode == 0 else "FAIL",
                     "exit": p.returncode, "output": (p.stdout + p.stderr)[-1500:]}
+        if name == "idea_viability":
+            p = run_py("scripts/idea_viability_gate.py", [str(ws), "--write-postmortem"])
+            out = p.stdout + p.stderr
+            status = "SKIP" if "idea_viability SKIP" in out else ("PASS" if p.returncode == 0 else "FAIL")
+            return {"gate": "idea_viability", "status": status,
+                    "exit": p.returncode, "output": out[-1500:]}
+        if name == "metric_unity":
+            p = run_py("scripts/metric_unity_gate.py", [str(ws)])
+            out = p.stdout + p.stderr
+            status = "SKIP" if "metric_unity SKIP" in out else ("PASS" if p.returncode == 0 else "FAIL")
+            return {"gate": "metric_unity", "status": status,
+                    "exit": p.returncode, "output": out[-1500:]}
+        if name == "formal_verifier":
+            specs: list[Path] = []
+            ob_root = ws / ".sciforge" / "audits" / "PROOF_OBLIGATIONS.json"
+            if ob_root.is_file():
+                specs.append(ob_root)
+            deriv_dir = ws / "derivations"
+            if deriv_dir.is_dir():
+                specs.extend(sorted(deriv_dir.rglob("obligations.json")))
+            if not specs:
+                return {"gate": "formal_verifier", "status": "SKIP",
+                        "note": "no formal obligations spec present"}
+            for spec_path in specs:
+                p = run_py("scripts/verifiers/formal_verifier.py",
+                           [str(spec_path), "--backend", "auto"])
+                if p.returncode != 0:
+                    return {"gate": "formal_verifier", "status": "FAIL",
+                            "exit": p.returncode, "spec": str(spec_path.relative_to(ws)),
+                            "output": (p.stdout + p.stderr)[-1500:]}
+            return {"gate": "formal_verifier", "status": "PASS",
+                    "specs_checked": len(specs)}
         if name == "dep_gate":
             p = run_py("scripts/dep_gate.py", [str(ws)])
             return {"gate": "dep_gate", "status": "PASS" if p.returncode == 0 else "FAIL",
@@ -415,9 +600,11 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
             return {"gate": "leakage_scan",
                     "status": "PASS" if p.returncode == 0 else "FAIL",
                     "exit": p.returncode, "output": (p.stdout + p.stderr)[-3000:]}
+        if name == "review_gate":
+            return review_gate(ws)
         if name in ("quality_gate", "citation_audit"):
-            # machine-verdict file must exist AND hold a passing verdict
-            # (v1.4.0 lesson: audits must not silently skip or pass on FAIL)
+            # machine-verdict file must exist AND hold an explicit allowlisted verdict
+            # (fail-closed: absent, {}, WARN, PENDING all FAIL).
             marker = {"quality_gate": "QUALITY_GATE.json",
                       "citation_audit": "CITATION_AUDIT.json"}[name]
             vf = _find_verdict(ws, marker)
@@ -433,14 +620,14 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
                 return {"gate": name, "status": "FAIL",
                         "note": f"{marker} is not a JSON object"}
             vval = str(vdoc.get("verdict") or vdoc.get("overall") or vdoc.get("status") or "").upper()
-            if vval in ("FAIL", "BLOCKED", "ERROR", "NOT_READY"):
+            if vval not in ALLOWED_MARKER_VERDICTS:
                 return {"gate": name, "status": "FAIL", "source": marker,
-                        "note": f"{marker} reported verdict={vval}"}
+                        "note": f"{marker} reported non-passing verdict={vval!r}"}
             if name == "quality_gate":
-                ov = str(vdoc.get("overall") or "").upper()
-                if ov in ("FAIL", "BLOCKED", "ERROR"):
+                ov = str(vdoc.get("overall") or vval).upper()
+                if ov not in ALLOWED_MARKER_VERDICTS:
                     return {"gate": name, "status": "FAIL", "source": marker,
-                            "note": f"{marker} reported overall={ov}"}
+                            "note": f"{marker} reported non-passing overall={ov!r}"}
             return {"gate": name, "status": "PASS", "source": marker}
         if name == "compile_audit":
             # the mechanical half of paper-compile. v1.4.0 taught us the failure
@@ -468,10 +655,10 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
                 if not isinstance(pcd, dict):
                     return {"gate": "compile_audit", "status": "FAIL",
                             "note": "PAPER_COMPILE.json is not a JSON object"}
-                ver = str(pcd.get("verdict") or "").upper()
-                if ver in ("FAIL", "BLOCKED", "ERROR"):
+                ver = str(pcd.get("verdict") or pcd.get("status") or "").upper()
+                if ver not in ALLOWED_MARKER_VERDICTS:
                     return {"gate": "compile_audit", "status": "FAIL",
-                            "note": f"PAPER_COMPILE.json verdict={ver}"}
+                            "note": f"PAPER_COMPILE.json non-passing verdict={ver!r}"}
                 if pcd.get("zero_errors") is False or int(pcd.get("errors", 0) or 0) > 0:
                     return {"gate": "compile_audit", "status": "FAIL",
                             "note": "PAPER_COMPILE.json reports compile errors"}
@@ -495,8 +682,17 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
         if ref:
             marker = {"quality_gate": "QUALITY_GATE.json", "compile_audit": "PAPER_COMPILE.json",
                       "citation_audit": "CITATION_AUDIT.json", "render_audit": "FIGURE_AUDITS.json"}.get(name)
-            if marker and _find_verdict(ws, marker):
-                return {"gate": name, "status": "PASS", "source": marker}
+            mf = _find_verdict(ws, marker) if marker else None
+            if mf:
+                try:
+                    mdoc = json.loads(mf.read_text())
+                    mv = str(mdoc.get("verdict") or mdoc.get("overall") or mdoc.get("status") or "").upper() if isinstance(mdoc, dict) else ""
+                    if mv in ALLOWED_MARKER_VERDICTS:
+                        return {"gate": name, "status": "PASS", "source": marker}
+                except Exception:
+                    pass
+                return {"gate": name, "status": "FAIL", "source": marker,
+                        "note": f"{marker} missing passing allowlisted verdict"}
             return {"gate": name, "status": "PENDING", "skill_ref": ref,
                     "note": "awaiting machine verdict file (host agent must write it)"}
     return {"gate": "unknown", "status": "FAIL", "note": json.dumps(gate)}
@@ -529,6 +725,10 @@ def _get_path(data: dict, dotted: str):
 
 
 def _cmp(val, op: str, want) -> bool:
+    if op == "!=":
+        return val != want
+    if op == "==":
+        return val == want
     try:
         if op == ">=":
             return float(val) >= float(want)

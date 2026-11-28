@@ -503,14 +503,17 @@ class Approvals:
         rec["decided_at"] = time.time()
         rec["decided_by"] = decided_by or "unknown"
         rec["decision_epoch"] = req_nonce
+        # Emit checkpoint_cleared BEFORE writing the approval files/log so an
+        # EventChainError (e.g. missing SCIFORGE_EVENT_KEY on a keyed log) never
+        # leaves an unbacked approval line on disk.
+        self._emit_cleared(checkpoint, phase, decision=decision,
+                           by=rec["decided_by"], nonce=req_nonce)  # stop the wait timer
         path.write_text(json.dumps(rec, indent=2, ensure_ascii=False))
         self.log.parent.mkdir(exist_ok=True)
         with open(self.log, "a") as lf:
             lf.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} "
                      f"checkpoint={checkpoint} decision={decision} "
                      f"by={rec['decided_by']} phase={phase} note={note}\n")
-        self._emit_cleared(checkpoint, phase, decision=decision,
-                           by=rec["decided_by"], nonce=req_nonce)  # stop the wait timer
         pend = [r["checkpoint"] for r in self.pending_records()
                 if r["checkpoint"] != checkpoint]
         rs.update(pending=pend)

@@ -44,11 +44,23 @@ def stage(ws: Path, skill_paths: list[str]) -> dict:
             continue
         skill_id = src.parent.name if src.name == "SKILL.md" else src.name
         dst_dir = snap / skill_id
+        if dst_dir.exists():
+            for existing in dst_dir.rglob("*"):
+                if existing.is_file():
+                    os.chmod(existing, 0o644)
         dst_dir.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             shutil.copytree(src, dst_dir, dirs_exist_ok=True)
         else:
             shutil.copy2(src, dst_dir / src.name)
+            refs_src = src.parent / "references"
+            if src.name == "SKILL.md" and refs_src.is_dir():
+                refs_dst = dst_dir / "references"
+                if refs_dst.exists():
+                    for existing_ref in refs_dst.rglob("*"):
+                        if existing_ref.is_file():
+                            os.chmod(existing_ref, 0o644)
+                shutil.copytree(refs_src, refs_dst, dirs_exist_ok=True)
         digest = package_hash(dst_dir)
         manifest[skill_id] = {"revision": digest, "package_hash": digest,
                               "source": rel, "staged_at": time.time()}

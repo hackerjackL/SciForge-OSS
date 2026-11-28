@@ -297,6 +297,19 @@ class Kernel:
             rs.data["problem_hash"] = digest
             rs.write()
             init_budget(self.ws, run_id, effort, self.graph.limits)
+            from . import skills_pack
+            skill_paths: list[str] = ["skills/orchestrator/auto-pipeline/SKILL.md"]
+            for gph in self.graph.phases.values():
+                for candidate in ([gph.get("skill")] + (
+                    gph.get("skills") if isinstance(gph.get("skills"), list)
+                    else ([gph.get("skills")] if gph.get("skills") else []))):
+                    if isinstance(candidate, str) and candidate not in skill_paths:
+                        skill_paths.append(candidate)
+            staged_skills = skills_pack.stage(self.ws, skill_paths)
+            manifest_path = self.ws / ".sciforge" / "skills-snapshot" / "MANIFEST.json"
+            skills_manifest_hash = sha256_file(manifest_path) if manifest_path.exists() else ""
+            rs.data["skills_manifest_hash"] = skills_manifest_hash
+            rs.write()
             # The run-level flags live HERE as an immutable, append-only fact.
             # _checkpoint_satisfied() reads only the FIRST run_started event;
             # a later forged duplicate cannot override it, and rewriting
@@ -310,6 +323,10 @@ class Kernel:
             self.log.emit("0", "run_started",
                           {"run_id": run_id, "problem": problem, "effort": effort,
                            "host": host or "manual",
+                           "problem_hash": digest,
+                           "skills_manifest_hash": skills_manifest_hash,
+                           "skills_staged_count": len(staged_skills),
+                           "discipline": str(flags_doc.get("discipline", "strict")),
                            "flags": dict(flags_doc)})
             take_lock(self.ws)
         else:
@@ -411,6 +428,31 @@ class Kernel:
                 anchored = nodes_mod.auto_anchor_claims(self.ws) if pid == "10" else []
                 self.log.emit(pid, "nodes_registered",
                               {"n": len(new_nodes), "anchored": len(anchored)})
+            except Exception:
+                pass
+        if pid in ("3", "14"):
+            cand_file = self.ws / ".sciforge" / "refine-logs" / "CANDIDATES.json"
+            if cand_file.is_file():
+                try:
+                    from . import review as review_mod
+                    cands = json.loads(cand_file.read_text(encoding="utf-8"))
+                    if isinstance(cands, list) and cands:
+                        t_res = review_mod.tournament_review(self.providers(), cands)
+                        out_p = self.ws / ".sciforge" / "audits" / "TOURNAMENT_RANKING.json"
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        out_p.write_text(json.dumps(t_res, indent=2, ensure_ascii=False), encoding="utf-8")
+                        self.log.emit(pid, "tournament_ranked", {
+                            "mode": t_res.get("mode"),
+                            "kept": len(t_res.get("ranked") or []),
+                            "merged": len(t_res.get("merged_clusters") or []),
+                        })
+                except Exception as exc:
+                    self.log.emit(pid, "warn", {"code": "tournament_error", "detail": str(exc)[:200]})
+        if pid == "16":
+            try:
+                from . import memory as mem_mod
+                fw = mem_mod.export_run_flywheel(self.ws, self.ws / "output" / "FLYWHEEL_CASES.jsonl")
+                self.log.emit("16", "flywheel_exported", {"records": fw.get("records", 0)})
             except Exception:
                 pass
         nxt = self.graph.nxt(pid, self.routing())
@@ -764,14 +806,21 @@ class Kernel:
         source as _checkpoint_satisfied, so editing RUNSTATE cannot delegate
         this checkpoint either.
         """
+        if self.log.path.exists() and not self.log.verify_chain().get("ok", True):
+            return Verdict("BLOCKED", reason_code="event_chain_broken",
+                           notes="cannot honor kill checkpoint on broken event chain")
         flags = self._run_flags()
         ck = "kill-confirmation"
         if flags.get("human_skip") is True or os.environ.get("SCIFORGE_KILL_CHECKPOINT") == "0":
             self.appr.skipped("human_skip", ck, pid, self.rs)
             return Verdict("PASS", notes="kill checkpoint delegated")
-        if self.appr.log.exists() and f"checkpoint={ck} decision=APPROVE" in self.appr.log.read_text():
+        # Read ONLY the verified approval log (unbacked lines are dropped)
+        # and ensure there is no still-open request epoch for `ck`.
+        text = self.appr.log.read_text() if self.appr.log.exists() else ""
+        if f"checkpoint={ck} decision=APPROVE" in text and not self.appr.has_pending(ck):
             return Verdict("PASS", notes="kill confirmed")
-        self.appr.request(ck, pid, {"kill_argument": kill_payload}, self.rs)
+        if not self.appr.has_pending(ck):
+            self.appr.request(ck, pid, {"kill_argument": kill_payload}, self.rs)
         return Verdict("BLOCKED", reason_code="kill_checkpoint", notes="awaiting KILL confirmation")
 
     # ---------------- loopbacks (mechanical enforcement of the phasegraph's
@@ -915,7 +964,23 @@ class Kernel:
         probe["shared"] = "ba"
         probe["ba_rounds_used"] = ba["used"] + 1
         probe["ba_rounds_max"] = ba["max"]
-        return self._fire_loopback(pid, lb, v, probe, ba["used"], ba["max"])
+        res = self._fire_loopback(pid, lb, v, probe, ba["used"], ba["max"])
+        if res.get("action") == "loopback":
+            res["kill_path"] = bool(lb.get("kill_path", True))
+        return res
+
+    # ---- L9 BA fallback (Phase 8 -> Phase 2 when L9 retries exhausted) ----
+    def _l9_ba_decision(self, pid: str, v: Verdict) -> dict | None:
+        if v.v not in ("FAIL", "BLOCKED", "WARN"):
+            return None
+        if self._loopback_rounds("L9") < 3:
+            return None
+        return {
+            "fire": True,
+            "class": "",
+            "trigger": "l9_exhausted_ba",
+            "note": "L9 derivation retries (3 rounds) exhausted; routing to BA idea rebirth at phase 2",
+        }
 
     # ---- L2: idea elimination at Phase 2.5 (trigger FALSIFIED) ----
     def _falsification_record(self) -> tuple[str, dict]:
@@ -1517,11 +1582,24 @@ class Kernel:
 
     def _gated_fire(self, pid: str, lb: dict, v: Verdict, probe: dict) -> dict:
         """Budget-gate one firing, then fire. The regime is the block's own
-        declaration: `shared: "ba"` draws on the globally shared BA pool (L7,
-        L11); everything else counts its own rounds from the event log."""
+        declaration: `shared: "ba"` draws on the globally shared BA pool (L5-KILL,
+        L7, L9_BA, L11); everything else counts its own rounds from the event log."""
         klass = probe.get("class", "")
         if lb.get("shared") == "ba":
             return self._fire_ba_loopback(pid, lb, v, probe)
+        # Composite PIVOT-or-KILL (L5 at 6b): evaluate explicit kill or PIVOT
+        # exhaustion BEFORE private L5 cap exhaustion so the 3rd failure can
+        # actually transition to shared BA KILL (Phase 2) instead of dead-ending.
+        if str(lb.get("target")) in ("5-or-2", "2-or-5"):
+            bdoc = self.budget or {}
+            pivots_used = int(bdoc.get("pivot_count", 0) or 0)
+            pivots_max = int((bdoc.get("limits") or {}).get("pivot_count_max", 2) or 0)
+            explicit_kill = "kill" in str(v.reason_code or "").lower()
+            if explicit_kill or pivots_used >= pivots_max:
+                kill_lb = {**lb, "target": "2", "shared": "ba", "kill_path": True}
+                return self._fire_ba_loopback(
+                    pid, kill_lb, v, {**probe, "trigger": "l5_kill", "reason_code": v.reason_code}
+                )
         cap = self._budget_cap(lb, klass)
         used = self._loopback_rounds(lb["id"], klass)
         if cap >= 0 and used >= cap:
@@ -1547,6 +1625,8 @@ class Kernel:
             return self._l13_decision(pid, v)
         if cond == "kill_argument_holds":
             return self._l11_decision(pid, v)
+        if cond == "l9_ba_fallback":
+            return self._l9_ba_decision(pid, v)
         # Unknown condition: refuse to fire rather than guess (a typo in the
         # graph must not silently widen a loop-back's trigger).
         self.log.emit(pid, "loopback_condition_unknown", {"condition": cond})
@@ -1624,7 +1704,12 @@ class Kernel:
             # L2: no re-entry target — the elimination record IS the state
             # change; the caller commits the boundary and advances.
             return {"action": "continue", "id": lid, "target": None}
-        return {"action": "loopback", "id": lid, "target": str(target)}
+        out = {"action": "loopback", "id": lid, "target": str(target)}
+        if lb.get("kill_path"):
+            out["kill_path"] = True
+            out["kill_payload"] = {"id": lid, "from": pid, "target": str(target),
+                                   "reason_code": v.reason_code, "notes": str(v.notes)[:400]}
+        return out
 
     def _record_loopback_decision(self, pid: str, lb: dict, v: Verdict,
                                   probe: dict) -> dict:
@@ -1834,8 +1919,11 @@ class Kernel:
             json.dumps(rs, indent=2, ensure_ascii=False))
         v = "PASS" if panel["verdict"] == "ACCEPT" else \
             "WARN" if panel["verdict"] == "ADJUDICATE_REQUIRED" else "FAIL"
-        cost = sum((r.get("usage") or {}).get("cost_usd") or 0.0 for r in panel.get("per_reviewer", {})
-                   if isinstance(r, dict))
+        cost = sum(
+            float(r.get("cost_usd") or (r.get("usage") or {}).get("cost_usd") or 0.0)
+            for r in (panel.get("per_reviewer") or {}).values()
+            if isinstance(r, dict)
+        )
         return Verdict(v, artifacts=[".sciforge/audits/REVIEW_PANEL.json",
                                      ".sciforge/verdicts/REVIEW_STATE.json"],
                        notes=panel["verdict"], cost_usd=cost or None,
@@ -1871,18 +1959,27 @@ class Kernel:
         rather than trusting the host to self-report it. Schema-shaped to
         schemas/INVARIANT_CHECK.schema.json (5 required check fields)."""
         import datetime
+        from .state import sha256_file
         v = self.ws / ".sciforge" / "verdicts"
         v.mkdir(parents=True, exist_ok=True)
-        lock = self.rs.data.get("problem_hash")
+        lock = None
+        for ev in self.log.replay():
+            if ev.get("kind") == "run_started":
+                lock = (ev.get("payload") or {}).get("problem_hash")
+                break
+        if not lock:
+            lock = self.rs.data.get("problem_hash")
         checks = []
-        # check 1: the anchor hash file still matches the frozen lock
+        # check 1: both PROBLEM_HASH.txt and PROBLEM.md (when present) match the Phase-0 lock
         hp = v / "PROBLEM_HASH.txt"
         actual = hp.read_text().strip() if hp.exists() else ""
-        anchor_ok = bool(lock) and actual == lock
+        pf = self.ws / "PROBLEM.md"
+        file_digest = sha256_file(pf) if pf.is_file() else actual
+        anchor_ok = bool(lock) and actual == lock and file_digest == lock
         checks.append({"id": "INV-G1", "name": "PROBLEM_ANCHOR_FREEZE",
                        "verdict": "PASS" if anchor_ok else "FAIL",
-                       "detail": "verdicts/PROBLEM_HASH.txt matches the Phase-0 lock",
-                       "evidence": f"lock={(lock or '')[:12]} vs file={actual[:12]}"})
+                       "detail": "verdicts/PROBLEM_HASH.txt and PROBLEM.md match the Phase-0 lock",
+                       "evidence": f"lock={(lock or '')[:12]} vs hash={actual[:12]} vs file={file_digest[:12]}"})
         # check 2: the Q-id appears in downstream artifacts (not drifted away)
         qid = self.rs.data.get("problem_id", "")
         touched = 0
@@ -2053,6 +2150,49 @@ class Kernel:
                     "hint": "run `sciforge approve <checkpoint>` or set human_skip"}
         if self.rs.status == "paused_blocked":
             return {"status": "blocked", "reason": self.rs.data.get("reason_code", "")}
+        if self.log.path.exists():
+            integrity = self.log.verify_chain()
+            if not integrity.get("ok", True):
+                self.rs.status = "paused_blocked"
+                self.rs.update(reason_code="event_log_integrity_broken")
+                self.rs.write()
+                return {"status": "blocked", "phase": pid,
+                        "reason": integrity.get("reason", "event log integrity broken"),
+                        "reason_code": "event_log_integrity_broken"}
+        from . import skills_pack
+        sp_check = skills_pack.verify(self.ws)
+        if sp_check.get("integrity") == "FAIL":
+            self.rs.status = "paused_blocked"
+            self.rs.update(reason_code="skills_snapshot_tampered")
+            self.rs.write()
+            self.log.emit(str(pid or "?"), "blocked", {
+                "reason_code": "skills_snapshot_tampered",
+                "violations": sp_check.get("violations", []),
+            })
+            return {"status": "blocked", "phase": pid,
+                    "reason": "skills snapshot integrity check failed",
+                    "reason_code": "skills_snapshot_tampered",
+                    "violations": sp_check.get("violations", [])}
+        pending_kill_f = self.ws / ".sciforge" / "host" / f"pending_kill_{pid}.json"
+        if pending_kill_f.exists():
+            try:
+                pk = json.loads(pending_kill_f.read_text())
+            except Exception:
+                pk = None
+            if isinstance(pk, dict) and pk.get("target"):
+                kc = self.kill_checkpoint(pid, pk.get("kill_payload") or {
+                    "id": pk.get("id"), "from": pid, "target": pk["target"]})
+                if kc.v != "PASS":
+                    self.rs.write()
+                    return {"status": "blocked_checkpoint", "pending": ["kill-confirmation"],
+                            "reason_code": kc.reason_code or "kill_checkpoint",
+                            "from": pid, "to": pk["target"], "id": pk.get("id"),
+                            "hint": "run `sciforge approve kill-confirmation` or set human_skip"}
+                pending_kill_f.unlink()
+                self.rs.update(phase=pk["target"], next_action=f"loopback to {pk['target']}")
+                self.rs.write()
+                return {"status": "loopback", "from": pid, "to": pk["target"], "id": pk.get("id")}
+            pending_kill_f.unlink(missing_ok=True)
         # BUG-1 (found by the DEMO-RK4 closed loop): a phase whose checkpoint_after
         # fires must NOT be re-dispatched — the host answer was already consumed.
         # Cache the parsed verdict on disk; resume from cache after the checkpoint.
@@ -2089,6 +2229,21 @@ class Kernel:
         # exact previous trigger through the same call.
         d = self.apply_loopbacks(pid, v)
         if d["action"] == "loopback":
+            if d.get("kill_path"):
+                kc = self.kill_checkpoint(pid, d.get("kill_payload") or {
+                    "id": d["id"], "from": pid, "target": d["target"]})
+                if kc.v != "PASS":
+                    pending_kill_f.parent.mkdir(parents=True, exist_ok=True)
+                    pending_kill_f.write_text(json.dumps({
+                        "id": d["id"], "from": pid, "target": d["target"],
+                        "kill_payload": d.get("kill_payload") or {
+                            "id": d["id"], "from": pid, "target": d["target"]},
+                    }, indent=2))
+                    self.rs.write()
+                    return {"status": "blocked_checkpoint", "pending": ["kill-confirmation"],
+                            "reason_code": kc.reason_code or "kill_checkpoint",
+                            "from": pid, "to": d["target"], "id": d["id"],
+                            "hint": "run `sciforge approve kill-confirmation` or set human_skip"}
             self.rs.update(phase=d["target"], next_action=f"loopback to {d['target']}")
             self.rs.write()
             return {"status": "loopback", "from": pid, "to": d["target"],

@@ -29,12 +29,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_ROUTE_SKILL_CONTRACTS = {
+    "theory-only": (
+        "skills/support/theory-derivation/SKILL.md",
+        "skills/support/logic-verification/SKILL.md",
+    ),
+    "experiment-first": (
+        "skills/support/experiment-execution/SKILL.md",
+        "skills/support/experiment-ladder/SKILL.md",
+        "skills/support/ablation-planner/SKILL.md",
+    ),
+    "hybrid": (
+        "skills/orchestrator/auto-pipeline/SKILL.md",
+        "skills/support/method-registry/SKILL.md",
+        "skills/support/result-to-claim/SKILL.md",
+    ),
+    "qualitative": (
+        "skills/meta-skills/domain-learner/SKILL.md",
+        "skills/meta-skills/universal-retrieval/SKILL.md",
+        "skills/support/citation-audit/SKILL.md",
+    ),
+}
+_MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\n]+)\)")
+_SKIP_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "javascript:")
 
 GOLDEN = [
     # round-robin across the 4 verification types: split_shards takes
@@ -118,13 +144,83 @@ def golden_cases(shard: str) -> list[dict]:
     return split_shards(GOLDEN).get(shard, [])
 
 
-def route_case(g: dict) -> dict:
-    """One routing case: feed the verification_type, expect the deterministic route.
+def _skill_contract_problems(g: dict, root: Path) -> list[str]:
+    """Verify the skill files exercised by this golden case on `root`.
 
-    In-process (Kernel._route reads no repo files), so shard scoring costs a
-    tempdir, not a subprocess.
+    Inspects the active checkout (CWD when invoked inside an evolution scratch
+    clone, else REPO_ROOT) so any skill regression — corrupt marker, broken
+    frontmatter, unbalanced code fences, or dangling relative links — causes the
+    corresponding rollout/gate/test shard case to FAIL instead of being blind
+    to `skills/` mutations.
+    """
+    vtype = g.get("verification_type", "")
+    eroute = g.get("expect_route", "")
+    skills = (
+        _ROUTE_SKILL_CONTRACTS.get(vtype)
+        or _ROUTE_SKILL_CONTRACTS.get(eroute)
+        or ("skills/orchestrator/auto-pipeline/SKILL.md",)
+    )
+    problems: list[str] = []
+    for rel in skills:
+        p = root / rel
+        if not p.is_file():
+            problems.append(f"missing skill: {rel}")
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if "###CORRUPT###" in text:
+            problems.append(f"corrupt marker in {rel}")
+            continue
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "---":
+            problems.append(f"missing YAML frontmatter in {rel}")
+            continue
+        end = None
+        for idx in range(1, min(len(lines), 80)):
+            if lines[idx].strip() == "---":
+                end = idx
+                break
+        if end is None:
+            problems.append(f"unterminated YAML frontmatter in {rel}")
+            continue
+        fm_lines = lines[1:end]
+        has_name = any(ln.startswith("name:") and ln.split(":", 1)[1].strip() for ln in fm_lines)
+        has_desc = any(ln.startswith("description:") and ln.split(":", 1)[1].strip() for ln in fm_lines)
+        if not (has_name and has_desc):
+            problems.append(f"frontmatter missing name/description in {rel}")
+            continue
+        body_lines = lines[end + 1:]
+        in_fence = False
+        for ln in body_lines:
+            if ln.lstrip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for _label, raw_tgt in _MD_LINK_RE.findall(ln):
+                tgt = raw_tgt.strip().split()[0].strip("<>")
+                if not tgt or tgt.startswith("#") or tgt.startswith("//") or tgt.lower().startswith(_SKIP_SCHEMES):
+                    continue
+                path_part = tgt.partition("#")[0].split("?", 1)[0]
+                if not path_part:
+                    continue
+                decoded = unquote(path_part)
+                cand = (root / decoded.lstrip("/")).resolve() if decoded.startswith("/") else (p.parent / decoded).resolve()
+                if not cand.exists():
+                    problems.append(f"broken link {decoded} in {rel}")
+        if in_fence:
+            problems.append(f"unbalanced code fence in {rel}")
+    return problems
+
+
+def route_case(g: dict, root: Path | None = None) -> dict:
+    """One golden case: deterministic routing + on-disk skill contract integrity.
+
+    When invoked inside a scratch checkout (e.g. by GateDomain), `cwd` holds
+    the patched `skills/` tree, so we inspect `Path.cwd()` if it carries
+    `skills/`.
     """
     from .pipeline import Kernel  # lazy: heavy import, and only needed here
+    target_root = root or (Path.cwd() if (Path.cwd() / "skills").is_dir() else REPO_ROOT)
     ws = Path(tempfile.mkdtemp()) / g["id"]
     (ws / ".sciforge" / "refine-logs").mkdir(parents=True)
     (ws / ".sciforge" / "refine-logs" / "FINAL_PROPOSAL.json").write_text(
@@ -132,17 +228,21 @@ def route_case(g: dict) -> dict:
     k = Kernel(ws)
     k._route()  # deterministic routing only
     got = json.loads((ws / ".sciforge" / "verdicts" / "VERIFICATION_ROUTING.json").read_text())["route"]
-    return {"case": f"route:{g['id']}", "passed": got == g["expect_route"],
-            "got": got, "expect": g["expect_route"]}
+    skill_problems = _skill_contract_problems(g, target_root)
+    return {"case": f"route:{g['id']}",
+            "passed": (got == g["expect_route"]) and not skill_problems,
+            "got": got, "expect": g["expect_route"],
+            "skill_problems": skill_problems}
 
 
-def _run_core() -> dict:
+def _run_core(root: Path | None = None) -> dict:
     """Battery-level invariants (not per-problem): the pinned verdict contract
     plus gap-gate discrimination."""
+    target_root = root or (Path.cwd() if (Path.cwd() / "scripts").is_dir() else REPO_ROOT)
     py = sys.executable
     results = []
-    p = subprocess.run([py, str(REPO_ROOT / "scripts" / "validate_verdicts.py"),
-                        str(REPO_ROOT / "fixtures" / "e2e_minimal" / ".sciforge" / "verdicts"),
+    p = subprocess.run([py, str(target_root / "scripts" / "validate_verdicts.py"),
+                        str(target_root / "fixtures" / "e2e_minimal" / ".sciforge" / "verdicts"),
                         "--strict", "--require-complete"],
                        capture_output=True, text=True, timeout=120)
     results.append({"case": "fixture_verdicts_complete", "passed": p.returncode == 0,
@@ -151,7 +251,7 @@ def _run_core() -> dict:
         ws = Path(tempfile.mkdtemp())
         (ws / "literature").mkdir()
         (ws / "literature" / "GAP_REPORT.md").write_text(gap)
-        p = subprocess.run([py, str(REPO_ROOT / "scripts" / "gap_gate.py"), str(ws)],
+        p = subprocess.run([py, str(target_root / "scripts" / "gap_gate.py"), str(ws)],
                            capture_output=True, text=True, timeout=60)
         results.append({"case": label, "passed": (p.returncode == 0) == should_pass,
                         "rc": p.returncode})
@@ -166,14 +266,17 @@ def _summary(results: list[dict]) -> dict:
 def run_golden(shard: str | None = None, core: bool = False) -> dict:
     """Run the battery.
 
-    - run_golden()           full battery: core invariants + every problem (legacy)
+    - run_golden()           full battery: core invariants + every problem
     - run_golden(shard=X)    only shard X's problems ("rollout" | "gate" | "test")
     - run_golden(core=True)  only the battery-level invariants
     """
     if core:
         return _run_core()
     cases = GOLDEN if shard is None else golden_cases(shard)
-    return _summary([route_case(g) for g in cases])
+    results = [route_case(g) for g in cases]
+    if shard is None:
+        results = _run_core()["cases"] + results
+    return _summary(results)
 
 
 def main(argv: list[str] | None = None) -> int:

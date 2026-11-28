@@ -69,6 +69,16 @@ def skill_scopes() -> dict:
             if isinstance(v, dict)}
 
 
+def _unquote_fm(val: str) -> str:
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        inner = val[1:-1]
+        if val[0] == '"':
+            return inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner
+    return val
+
+
 def _skill_frontmatter(rel: str) -> dict:
     """name/version/role/description from a skill's frontmatter ({} if absent).
 
@@ -94,7 +104,7 @@ def _skill_frontmatter(rel: str) -> dict:
                 continue
             key, value = line.split(":", 1)
             key = key.strip()
-            value = value.strip().strip('"').strip("'")
+            value = _unquote_fm(value)
             if key == "metadata" and not value:
                 in_metadata = True
                 continue
@@ -103,7 +113,7 @@ def _skill_frontmatter(rel: str) -> dict:
         elif in_metadata and ":" in line:
             key, value = line.split(":", 1)
             key = key.strip()
-            value = value.strip().strip('"').strip("'")
+            value = _unquote_fm(value)
             if key in _META_KEYS and value and key not in meta:
                 meta[key] = value
     return meta
@@ -168,8 +178,8 @@ def hard_constraints(ws: Path, budget: dict) -> list[str]:
         pass
     out.append("3-round fallback cap per failure type; exhaustion => BLOCKED, never silent retry")
     out.append("negative-result discipline: failed claims route to Limitations, never to contributions")
-    out.append("every citation must pass 3-layer verification (citation-discipline.md); zero fabricated refs")
-    out.append("figures only via scripts/plotting/render_figure.py (no bypass); PDF+PNG dual output")
+    out.append("every citation must pass multi-layer verification (arXiv + CrossRef mandatory; Semantic Scholar Layer 3 when reachable, degraded mode disclosed; citation-discipline.md); zero fabricated refs")
+    out.append("figures only via scripts/plotting/render_figure.py (no bypass); PDF+SVG dual output")
     out.append(f"INV-G1 anchor hash = {budget.get('_problem_hash', 'unset')} — do not drift the Q-id")
     return out
 

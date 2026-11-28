@@ -435,11 +435,20 @@ class Daemon:
             k = Kernel(ws)
             k.start(rid, item["problem"], item.get("effort") or self.effort,
                     host=self.host)
+            max_polls = 4320
+            polls = 0
             while not self.stop:
                 self.store.heartbeat(rid, worker_id, self.lease_seconds)
                 r = k.step()
                 result = r
                 status = r.get("status")
+                if status == "halted" and str(r.get("reason") or "").startswith("await_host"):
+                    polls += 1
+                    if polls > max_polls:
+                        terminal, error = FAILED, f"host job stuck past poll cap at {r.get('phase')}"
+                        break
+                    continue
+                polls = 0
                 if status in ("done", "blocked", "error",
                               "blocked_checkpoint", "halted"):
                     terminal = {"done": DONE, "blocked": BLOCKED,

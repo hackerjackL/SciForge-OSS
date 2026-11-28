@@ -448,7 +448,8 @@ def _golden_checks(root: Path | None = None, fast: bool = False,
         checks.append({"id": "golden",
                        "cmd": f"PYTHONPATH=kernel {py} -m sciforge.golden",
                        "timeout": 300, "hard": ["golden"]})
-    if not fast:
+    has_ci_scratch = any(c.get("id") == "ci_scratch" for c in checks)
+    if not fast and not has_ci_scratch:
         checks.append({"id": "ci_check",
                        "cmd": f"{py} {root / 'scripts' / 'ci_check.py'} --repo-root {root}",
                        "timeout": 1800, "hard": ["ci_check"]})
@@ -484,7 +485,7 @@ def run_evolve_cli(a) -> int:
     evo_ws.mkdir(parents=True, exist_ok=True)
     scratch = evo_ws / f"checkout_{int(time.time())}"
     subprocess.run(["git", "clone", "-q", str(REPO_ROOT), str(scratch)], timeout=300, check=True)
-    gate = GateDomain(_golden_checks(scratch, fast=getattr(a, "fast", False)))
+    gate = GateDomain(_golden_checks(scratch, fast=getattr(a, "fast", False)), root=scratch)
     # One provider instance shared by judge + mutator (same credentials, same
     # ledger). workspace=ws (the RUN workspace, not the scratch clone below):
     # the search's per-call usage must survive the disposable checkout —
