@@ -639,7 +639,18 @@ def export_one_skill(
 
 
 def verify_exported_skill(skill_root: Path, *, profile: str = "agentskills") -> list[str]:
-    """Verify an exported skill directory is 100% self-contained and clean."""
+    """Verify an exported skill directory's links and file layout.
+
+    Scope, stated precisely because the looser claim was untrue: every relative
+    link OUTSIDE fenced code blocks must resolve inside the package and exist.
+    Links inside fences are skipped — they belong to ```` ```markdown ````
+    templates of generated artifacts (e.g. METHOD_REGISTRY.md), where a
+    `../../shared-references/...` path is valid in the source repo and only
+    looks escaping once shared references are inlined into the export. So a
+    package can pass this check and still contain a fenced example whose link
+    does not resolve inside the package; that is not a functional defect, but
+    it means "zero out-of-bounds links" holds only outside fences.
+    """
     errors: list[str] = []
     skill_root = skill_root.resolve()
     if not (skill_root / "SKILL.md").is_file():
