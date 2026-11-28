@@ -28,9 +28,77 @@ Exit: 0 PASS/SKIP, 2 FAIL. python-flint required for the arb path.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import operator
 import sys
 from pathlib import Path
+
+_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+}
+_UNARYOPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+_SAFE_ARB_METHODS = frozenset({
+    "sqrt", "exp", "log", "sin", "cos", "tan", "abs", "pi", "mid", "rad",
+})
+
+
+def _safe_eval_arb(expr: str, arb_cls):
+    """Evaluate a pure arithmetic/arb expression via strict AST whitelist.
+
+    Replaces eval() so agent-authored RESULT.json cannot execute arbitrary code.
+    """
+    src = expr.strip()
+    if src.lower().startswith("python:"):
+        src = src[len("python:"):].strip()
+    tree = ast.parse(src, mode="eval")
+
+    def _eval(node):
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool):
+                raise ValueError("booleans not allowed in arb recompute")
+            if isinstance(node.value, (int, float, str)):
+                return arb_cls(str(node.value)) if isinstance(node.value, (float, str)) else arb_cls(node.value)
+            raise ValueError(f"unsupported constant type: {type(node.value).__name__}")
+        if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
+            return _BINOPS[type(node.op)](_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARYOPS:
+            return _UNARYOPS[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.Call):
+            if node.keywords:
+                raise ValueError("keyword arguments not allowed in arb recompute")
+            args = [_eval(a) for a in node.args]
+            if isinstance(node.func, ast.Name) and node.func.id == "arb":
+                if len(args) == 1:
+                    return args[0] if isinstance(args[0], arb_cls) else arb_cls(str(args[0]))
+                if len(args) == 2:
+                    return arb_cls(args[0], args[1])
+                raise ValueError("arb() accepts 1 or 2 arguments")
+            if isinstance(node.func, ast.Name) and node.func.id == "abs" and len(args) == 1:
+                return abs(args[0])
+            if isinstance(node.func, ast.Attribute) and not node.func.attr.startswith("_"):
+                if node.func.attr not in _SAFE_ARB_METHODS:
+                    raise ValueError(f"disallowed method: {node.func.attr}")
+                if isinstance(node.func.value, ast.Name) and node.func.value.id == "arb":
+                    fn = getattr(arb_cls, node.func.attr)
+                    return fn(*args)
+                recv = _eval(node.func.value)
+                if not isinstance(recv, arb_cls):
+                    raise ValueError("method calls allowed only on arb values")
+                return getattr(recv, node.func.attr)(*args)
+            raise ValueError("disallowed call in arb recompute")
+        raise ValueError(f"disallowed syntax node: {type(node).__name__}")
+
+    return _eval(tree)
 
 
 def _find_result(ws: Path) -> Path | None:
@@ -41,6 +109,17 @@ def _find_result(ws: Path) -> Path | None:
             return cand
     hits = sorted((ws / "experiments").rglob("RESULT.json")) if (ws / "experiments").is_dir() else []
     return hits[0] if hits else None
+
+
+def _has_arb_claims(ws: Path) -> bool:
+    rj = _find_result(ws)
+    if rj is None:
+        return False
+    try:
+        data = json.loads(rj.read_text())
+    except Exception:
+        return True  # unreadable RESULT.json should not be reported as SKIP
+    return bool(data.get("arb_claims"))
 
 
 def check(ws: Path) -> list[str]:
@@ -74,7 +153,7 @@ def check(ws: Path) -> list[str]:
         expr = c.get("recompute")
         if expr:
             try:
-                val = eval(expr, {"__builtins__": {}}, {"arb": arb, "ctx": ctx})
+                val = _safe_eval_arb(str(expr), arb)
                 ball = val if isinstance(val, arb) else arb(str(val))
             except Exception as e:
                 problems.append(f"{name}: recompute failed ({e})")
@@ -96,7 +175,10 @@ def main(argv=None) -> int:
         for p in problems:
             print(f"arb_verify: FAIL — {p}")
         return 2
-    print("arb_verify: PASS (or SKIP — no arb_claims)")
+    if not _has_arb_claims(args.workspace):
+        print("arb_verify: SKIP — no arb_claims")
+        return 0
+    print("arb_verify: PASS")
     return 0
 
 

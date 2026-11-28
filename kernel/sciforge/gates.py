@@ -104,7 +104,51 @@ def security_scan_script(script_path: Path) -> dict:
 BOUNDARY_PASS = ("PASS", "SKIP", "NOT_APPLICABLE")
 
 
-def figure_gates(ws: Path) -> dict:
+def figure_gates(ws: Path, *, phase: str | None = None) -> dict:
+    # Phase 11 runs BEFORE Phase 12 writes paper/main.tex. When paper/main.tex
+    # does not exist yet at Phase 11, validate renderer provenance under
+    # figures/ (or FIGURE_AUDITS.json NOT_APPLICABLE) instead of deadlocking
+    # on a not-yet-written manuscript. Full embedding runs at wrap-up / whenever
+    # paper/main.tex exists.
+    if phase == "11" and not (ws / "paper" / "main.tex").is_file():
+        fa = _find_verdict(ws, "FIGURE_AUDITS.json")
+        if fa:
+            try:
+                fad = json.loads(fa.read_text())
+                if isinstance(fad, dict) and fad.get("verdict") == "NOT_APPLICABLE":
+                    return {"gate": "figures_embedded_via_renderer",
+                            "status": "NOT_APPLICABLE",
+                            "checks": {"pre_manuscript_figures": {"status": "NOT_APPLICABLE"}}}
+            except Exception:
+                pass
+        fig_root = ws / "figures"
+        rendered = sorted({p.parent for pat in ("*/output.pdf", "*/output.svg")
+                           for p in fig_root.glob(pat)}) if fig_root.is_dir() else []
+        if not rendered:
+            return {"gate": "figures_embedded_via_renderer", "status": "FAIL",
+                    "checks": {"pre_manuscript_figures": {
+                        "status": "FAIL",
+                        "note": "no rendered figures found under figures/*/output.{pdf,svg}"}}}
+        bad = []
+        for fdir in rendered:
+            aud = fdir / "figure_audit.json"
+            if not aud.is_file():
+                bad.append(f"{fdir.name}: missing figure_audit.json")
+                continue
+            try:
+                ad = json.loads(aud.read_text())
+                if not isinstance(ad, dict) or str(ad.get("verdict", "")).upper() in ("FAIL", "BLOCKED", "ERROR"):
+                    bad.append(f"{fdir.name}: figure_audit verdict={ad.get('verdict') if isinstance(ad, dict) else 'invalid'}")
+            except Exception:
+                bad.append(f"{fdir.name}: unreadable figure_audit.json")
+        checks = {"pre_manuscript_figures": {
+            "status": "FAIL" if bad else "PASS",
+            "rendered": len(rendered),
+            "note": "; ".join(bad) if bad else "renderer provenance verified; embedding runs once paper/main.tex exists",
+        }}
+        ok = all(c["status"] in BOUNDARY_PASS for c in checks.values())
+        return {"gate": "figures_embedded_via_renderer",
+                "status": "PASS" if ok else "FAIL", "checks": checks}
     # BUG-5 workaround: the script's first arg is paper_dir (must contain main.tex),
     # not the workspace root; figures live at ws/figures in the canonical layout.
     p = run_py("scripts/check_figure_embedding.py",
@@ -356,7 +400,7 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
                     "status": "PASS" if not violations else "BLOCKED",
                     "scanned": len(scripts), "violations": violations[:5]}
         if name == "render_audit":
-            return figure_gates(ws)
+            return figure_gates(ws, phase=phase)
         if name == "wrap_up_gates":
             return wrap_up_gates(ws)
         if name == "fairness_gate":
@@ -372,14 +416,32 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
                     "status": "PASS" if p.returncode == 0 else "FAIL",
                     "exit": p.returncode, "output": (p.stdout + p.stderr)[-3000:]}
         if name in ("quality_gate", "citation_audit"):
-            # machine-verdict file must exist (host writes it after the skill runs);
-            # missing verdict = FAIL (v1.4.0 lesson: audits must not silently skip)
+            # machine-verdict file must exist AND hold a passing verdict
+            # (v1.4.0 lesson: audits must not silently skip or pass on FAIL)
             marker = {"quality_gate": "QUALITY_GATE.json",
                       "citation_audit": "CITATION_AUDIT.json"}[name]
-            if _find_verdict(ws, marker):
-                return {"gate": name, "status": "PASS", "source": marker}
-            return {"gate": name, "status": "FAIL",
-                    "note": f"{marker} absent — host must run the {name} skill and write the verdict"}
+            vf = _find_verdict(ws, marker)
+            if not vf:
+                return {"gate": name, "status": "FAIL",
+                        "note": f"{marker} absent — host must run the {name} skill and write the verdict"}
+            try:
+                vdoc = json.loads(vf.read_text())
+            except Exception as e:
+                return {"gate": name, "status": "FAIL",
+                        "note": f"{marker} unreadable: {e}"}
+            if not isinstance(vdoc, dict):
+                return {"gate": name, "status": "FAIL",
+                        "note": f"{marker} is not a JSON object"}
+            vval = str(vdoc.get("verdict") or vdoc.get("overall") or vdoc.get("status") or "").upper()
+            if vval in ("FAIL", "BLOCKED", "ERROR", "NOT_READY"):
+                return {"gate": name, "status": "FAIL", "source": marker,
+                        "note": f"{marker} reported verdict={vval}"}
+            if name == "quality_gate":
+                ov = str(vdoc.get("overall") or "").upper()
+                if ov in ("FAIL", "BLOCKED", "ERROR"):
+                    return {"gate": name, "status": "FAIL", "source": marker,
+                            "note": f"{marker} reported overall={ov}"}
+            return {"gate": name, "status": "PASS", "source": marker}
         if name == "compile_audit":
             # the mechanical half of paper-compile. v1.4.0 taught us the failure
             # mode is "audit never ran" — so when no machine verdict exists we
@@ -398,23 +460,32 @@ def check(ws: Path, gate: dict, phase: str) -> dict:
                     return {"gate": "compile_audit", "status": "FAIL",
                             "note": "LEAKAGE_SCRUB.json unreadable"}
             if pc:
-                # v1.7.1 discipline tiers: compile ERRORS are always hard (a
-                # broken PDF is caught only when a human opens it — and
-                # reviewers do); compile WARNINGS are cosmetic (overfull boxes
-                # are visible in the PDF itself) — hard only in the strict
-                # tier, disclosed otherwise. This removes the observed
-                # negative-optimization tax (an agent died debugging underfull
-                # hboxes; two runs burned 12-16 compile passes on page bands).
                 try:
-                    warn_n = int(json.loads(pc.read_text()).get("warnings", 0) or 0)
+                    pcd = json.loads(pc.read_text())
+                except Exception as e:
+                    return {"gate": "compile_audit", "status": "FAIL",
+                            "note": f"PAPER_COMPILE.json unreadable: {e}"}
+                if not isinstance(pcd, dict):
+                    return {"gate": "compile_audit", "status": "FAIL",
+                            "note": "PAPER_COMPILE.json is not a JSON object"}
+                ver = str(pcd.get("verdict") or "").upper()
+                if ver in ("FAIL", "BLOCKED", "ERROR"):
+                    return {"gate": "compile_audit", "status": "FAIL",
+                            "note": f"PAPER_COMPILE.json verdict={ver}"}
+                if pcd.get("zero_errors") is False or int(pcd.get("errors", 0) or 0) > 0:
+                    return {"gate": "compile_audit", "status": "FAIL",
+                            "note": "PAPER_COMPILE.json reports compile errors"}
+                try:
+                    warn_n = int(pcd.get("warnings", 0) or 0)
                 except Exception:
                     warn_n = 0
-                if warn_n and cosmetic_hard(ws):
+                has_warnings = bool(warn_n) or (pcd.get("zero_warnings") is False)
+                if has_warnings and cosmetic_hard(ws):
                     return {"gate": "compile_audit", "status": "FAIL",
-                            "note": f"{warn_n} compile warning(s) under discipline=strict"}
+                            "note": f"{warn_n or 'nonzero'} compile warning(s) under discipline=strict"}
                 return {"gate": "compile_audit", "status": "PASS",
                         "source": "PAPER_COMPILE.json",
-                        "warnings_disclosed": warn_n or None}
+                        "warnings_disclosed": warn_n or (1 if has_warnings else None)}
             return {"gate": "compile_audit", "status": "FAIL",
                     "note": "PAPER_COMPILE.json absent — host must compile (zero warnings) and write the verdict"}
         # skill_ref-based gates (quality-gate, compile, citation) run as LLM-driven

@@ -1,9 +1,11 @@
 ---
 name: domain-learner
-version: 1.8.0
 description: "Learn a discipline's signature (evidence_type, methodology, writing style, failure modes, and v6.0 evidence_norm — what counts as sufficient evidence here) from literature — Phase 1b, sole writer of domain-signature.json. Invoke when the pipeline needs domain adaptation for a new problem."
-type: meta-skill
-role: domain-characteristic-learner
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: meta-skill
+  role: domain-characteristic-learner
 ---
 
 # Domain Learner (SciForge-OSS — Automatic Domain Characteristic Learning)

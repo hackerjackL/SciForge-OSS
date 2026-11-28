@@ -42,9 +42,9 @@ def check(report: Path) -> list[str]:
     problems: list[str] = []
     text = report.read_text(encoding="utf-8", errors="replace")
     need = MIN_GAPS.get(os.environ.get("SCIFORGE_EFFORT", "lite"), 1)
-    ids = GAP_ID.findall(text)
+    ids = {m.upper() for m in GAP_ID.findall(text)}
     if len(ids) < need:
-        problems.append(f"expected >= {need} distinct gap-ids, found {len(set(ids)) or len(ids)}")
+        problems.append(f"expected >= {need} distinct gap-ids, found {len(ids)}")
     if not CITATION.search(text):
         problems.append("no citation token found: every gap must anchor to a retrieved reference")
     n_disc = len(DISCRIMINATOR.findall(text))

@@ -112,6 +112,16 @@ def record_round(ws: Path, pool: list[dict], seeds: list[dict],
     rounds.append({"ts": time.time(), **payload, "mixed_ids": new_ids})
     doc.update({"rounds": rounds,
                 "explored_ids": sorted(explored_before | set(new_ids))})
+    # `seed_candidates` is the candidate UNIVERSE `next_exploration_seed` picks
+    # from — not this round's mixed pool. Writing the pool here (and nothing
+    # else ever wrote it) left that hook with a reader and no writer, so it
+    # could only ever return None and the exploration guarantee was dead.
+    # Accumulate the universe: `seeds` is what was offered this round, so a
+    # seed that survives unranked stays discoverable next time.
+    universe = {str(s.get("id", "")): s for s in doc.get("seed_candidates", [])}
+    for s in seeds or []:
+        universe.setdefault(str(s.get("id", "")), s)
+    doc["seed_candidates"] = [universe[k] for k in sorted(universe) if k]
     save(ws, doc)
     return doc
 

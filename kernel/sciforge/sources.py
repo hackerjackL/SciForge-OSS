@@ -44,7 +44,16 @@ def poll_source(src: dict) -> list[dict]:
     seen = set(src.get("seen", []))
     fields = src.get("fields", {"problem": "problem", "id": "id"})
     out = []
-    kind, path = src.get("kind", "manual"), Path(src.get("path", ""))
+    kind = src.get("kind", "manual")
+    # `Path("")` is `Path(".")`, and `Path(".").is_dir()` is True — so a source
+    # with a missing/blank path used to glob every *.md in the PROCESS CWD and
+    # enqueue the repository's own README/CLAUDE.md as problem briefings (the
+    # inbox kind then moves them into ./done/). An absent path is a
+    # misconfigured source, never "the directory I happen to be standing in".
+    raw = str(src.get("path") or "").strip()
+    if kind != "manual" and not raw:
+        return []
+    path = Path(raw)
     if kind == "jsonl" and path.exists():
         for line in path.read_text(errors="replace").splitlines():
             if not line.strip():

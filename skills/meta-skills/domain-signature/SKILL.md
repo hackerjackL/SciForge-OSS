@@ -1,9 +1,11 @@
 ---
 name: domain-signature
-version: 1.8.0
 description: "Fast-path rule-based domain signature hint — Phase 1a (OPTIONAL). Writes domain-signature-hint.json consumed only by domain-learner as a prior. Invoke for cold-start domain detection when literature is sparse."
-type: meta-skill
-role: domain-characteristic-extractor
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: meta-skill
+  role: domain-characteristic-extractor
 ---
 
 # Domain Signature Extraction (SciForge-OSS — Automatic Domain Characteristic Discovery)

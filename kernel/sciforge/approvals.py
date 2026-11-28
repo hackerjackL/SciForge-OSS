@@ -104,21 +104,31 @@ def _classify_line(line: str, cleared: dict, skipped: set, trusted: bool):
                         (an attested forgery), `chain_unverifiable` when it is
                         not (the line can be judged neither way).
     """
-    m = _CK_LINE.search(line)
-    if not m:
+    matches = list(_CK_LINE.finditer(line))
+    if not matches:
         return None
-    ck = m.group(1)
-    if "decision=" in line:
-        dec = line.split("decision=", 1)[1].split()[0]
+    has_dec = "decision=" in line
+    has_hskip = "human_skip=True" in line
+    has_tbypass = "test_mode_bypass=True" in line
+    # Reject smuggled multi-token lines (e.g., piggybacking a second checkpoint=
+    # or decision= onto a legitimately backed checkpoint line).
+    if len(matches) > 1 or line.count("decision=") > 1 or (
+        int(has_dec) + int(has_hskip) + int(has_tbypass) > 1
+    ):
+        return "unbacked_decision" if trusted else "chain_unverifiable"
+    ck = matches[0].group(1)
+    if has_dec:
+        tail = line.split("decision=", 1)[1].split()
+        dec = tail[0] if tail else ""
         mark = cleared.get(ck, "\x00")  # \x00 = never cleared
-        if mark == dec or (mark is None and dec == "APPROVE"):
+        if dec and (mark == dec or (mark is None and dec == "APPROVE")):
             return "backed"
         return "unbacked_decision" if trusted else "chain_unverifiable"
-    if "human_skip=True" in line:
+    if has_hskip:
         if (ck, "human_skip") in skipped:
             return "backed"
         return "unbacked_human_skip" if trusted else "chain_unverifiable"
-    if "test_mode_bypass=True" in line:
+    if has_tbypass:
         if (ck, "test_mode_bypass") in skipped:
             return "backed"
         return "unbacked_test_mode_bypass" if trusted else "chain_unverifiable"
@@ -407,7 +417,9 @@ class Approvals:
             if nonce:
                 payload["nonce"] = nonce
             EventLog(self.ws).emit(phase, "checkpoint_cleared", payload)
-        except Exception:
+        except Exception as exc:
+            if type(exc).__name__ == "EventChainError":
+                raise
             pass
 
     def request(self, checkpoint: str, phase: str, payload: dict, rs: RunState) -> dict:
@@ -502,7 +514,10 @@ class Approvals:
         pend = [r["checkpoint"] for r in self.pending_records()
                 if r["checkpoint"] != checkpoint]
         rs.update(pending=pend)
-        if not pend:
+        if not approved:
+            rs.status = "paused_blocked"
+            rs.update(reason_code=f"checkpoint_denied:{checkpoint}")
+        elif not pend:
             rs.status = "running"
         rs.write()
         return rec
@@ -711,7 +726,8 @@ def accrue(ws: Path, *, phase: str, cost_usd: float | None = None,
     d["external_wait_seconds"] = int(wait)
     d["wall_clock_seconds"] = max(0, raw_wall - int(wait))
     if cost_usd is not None:
-        d["api_cost_usd"] = round(max(0.0, d["api_cost_usd"] + cost_usd), 4)  # monotone
+        delta = max(0.0, float(cost_usd))
+        d["api_cost_usd"] = round(max(0.0, d["api_cost_usd"] + delta), 4)  # monotone
     if duration_s is not None:
         d.setdefault("per_phase", {})[phase] = {
             "duration_s": round(duration_s, 1), "cost_usd": round(cost_usd or 0.0, 4)}

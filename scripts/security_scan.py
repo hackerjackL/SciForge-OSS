@@ -295,7 +295,7 @@ def scan_line_regex(line: str, lineno: int, add, hosts: list[str]) -> None:
     egress_hosts = egress_hosts_in_command(line)
     if egress_hosts:
         add(WARN, lineno, "SEC-107")
-        if not any(host_allowed(h, hosts) for h in egress_hosts):
+        if not all(host_allowed(h, hosts) for h in egress_hosts):
             add(BLOCKED, lineno, "SEC-003")
 
 
@@ -719,40 +719,49 @@ class PyAnalyzer:
             self.add(BLOCKED, node.lineno, "SEC-002")
 
     def check_open(self, node: ast.Call) -> None:
-        if not node.args:
+        p = node.args[0] if node.args else next(
+            (kw.value for kw in node.keywords if kw.arg == "file"), None
+        )
+        if p is None:
             return
-        p = node.args[0]
         path = self.fold_path(p)
-        if path is None:
-            return
-        if CRED_RE.search(path) or CRED_SEGMENT_RE.search(path):
+        parts = self.folded_str_parts(p)
+        if path is not None and (CRED_RE.search(path) or CRED_SEGMENT_RE.search(path)):
             self.add(BLOCKED, node.lineno, "SEC-001")
         else:
-            # markers may be visible only inside individual folded parts
-            for part in self.folded_str_parts(p):
-                if CRED_SEGMENT_RE.search(part):
+            # markers may be visible only inside individual folded parts (even
+            # when the outer expression is non-foldable, e.g. os.path.join(base, ...))
+            for part in parts:
+                if CRED_RE.search(part) or CRED_SEGMENT_RE.search(part):
                     self.add(BLOCKED, node.lineno, "SEC-001")
                     break
         mode = ""
-        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-            mode = str(node.args[1].value)
+        if len(node.args) >= 2:
+            mode = self.fold_str(node.args[1]) or ""
         for kw in node.keywords:
-            if kw.arg == "mode" and isinstance(kw.value, ast.Constant):
-                mode = str(kw.value.value)
-        if self._is_etc(path) and any(c in mode for c in "wax+"):
-            self.add(BLOCKED, node.lineno, "SEC-008")
+            if kw.arg == "mode":
+                mode = self.fold_str(kw.value) or mode
+        if any(c in mode for c in "wax+"):
+            etc_hit = (path is not None and self._is_etc(path)) or any(
+                self._is_etc(part) for part in parts
+            )
+            if etc_hit:
+                self.add(BLOCKED, node.lineno, "SEC-008")
 
     def check_os_open(self, node: ast.Call) -> None:
         """SEC-008 for os.open of /etc paths (flags like O_WRONLY|O_CREAT are
         the write vector); SEC-001 for credential paths, folded."""
-        if not node.args:
+        p = node.args[0] if node.args else next(
+            (kw.value for kw in node.keywords if kw.arg == "path"), None
+        )
+        if p is None:
             return
-        s = self.fold_path(node.args[0])
-        if not s:
-            return
-        if CRED_RE.search(s) or CRED_SEGMENT_RE.search(s):
+        s = self.fold_path(p)
+        parts = self.folded_str_parts(p)
+        cands = ([s] if s else []) + parts
+        if any(CRED_RE.search(c) or CRED_SEGMENT_RE.search(c) for c in cands):
             self.add(BLOCKED, node.lineno, "SEC-001")
-        if self._is_etc(s):
+        if any(self._is_etc(c) for c in cands):
             self.add(BLOCKED, node.lineno, "SEC-008")
 
     def check_shutil(self, node: ast.Call) -> None:
@@ -843,7 +852,7 @@ class PyAnalyzer:
             hosts = [None]  # target may hide in a non-constant element
         if hosts:
             self.add(WARN, node.lineno, "SEC-107")
-            if not any(host_allowed(h, self.hosts) for h in hosts):
+            if not all(host_allowed(h, self.hosts) for h in hosts):
                 self.add(BLOCKED, node.lineno, "SEC-003")
 
     def analyze_call(self, node: ast.Call) -> None:
@@ -855,6 +864,9 @@ class PyAnalyzer:
             return
         if d in NET_FUNCS:
             self.flag_egress(node)
+            return
+        if d in {"open", "io.open", "builtins.open"}:
+            self.check_open(node)
             return
         if d == "os.open":
             self.check_os_open(node)

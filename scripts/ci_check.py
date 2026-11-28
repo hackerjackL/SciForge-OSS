@@ -581,12 +581,23 @@ def check_test_suite(root: Path) -> tuple[bool, list[str]]:
     return (ok, messages)
 
 
+def check_skills_standard(root: Path) -> tuple[bool, list[str]]:
+    """Return (ok, messages). Validate agentskills.io compliance, flat
+    multi-skill discovery sync, and bin/sciforge.js <-> kernel CLI parity."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import skills_tool  # noqa: PLC0415
+    return skills_tool.check_skills(root)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ci_check.py",
         description="SciForge-OSS single CI entry point: environment "
                     "health + markdown link scan + version consistency + "
-                    "node-count consistency + plotting module + test suite.",
+                    "node-count consistency + skills standard + "
+                    "plotting module + test suite.",
     )
     parser.add_argument(
         "--repo-root", type=Path, default=DEFAULT_ROOT,
@@ -610,6 +621,7 @@ def main(argv: list[str] | None = None) -> int:
         "markdown-links": lambda: check_markdown_links(root),
         "version-consistency": lambda: check_version_consistency(root),
         "node-count": lambda: check_node_count(root),
+        "skills-standard": lambda: check_skills_standard(root),
         "plotting-module": lambda: check_plotting(root),
         "test-suite": lambda: check_test_suite(root),
     }

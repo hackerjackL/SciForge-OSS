@@ -18,6 +18,7 @@ boundary.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -28,11 +29,21 @@ AUDIT_REL = Path(".sciforge") / "audits" / "ABLATION_LEDGER.json"
 DECISIONS = ("GOOD", "REFINE")
 
 
+def _finite_float(val) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
 def plan_bounds() -> tuple[int, int]:
     """(min, max) plans per round — ScientistTwo: 5–6."""
-    lo = int(os.environ.get("SCIFORGE_ABLATION_MIN", "5"))
+    lo = max(1, int(os.environ.get("SCIFORGE_ABLATION_MIN", "5")))
     hi = int(os.environ.get("SCIFORGE_ABLATION_MAX", "6"))
-    return max(1, lo), max(lo, hi)
+    return lo, max(lo, hi)
 
 
 def ablcritic(prev: float | None, new: float, direction: str = "maximize") -> str:
@@ -69,27 +80,39 @@ def validate(doc: dict) -> list[str]:
                 problems.append(f"plan {pid}: missing '{field}'")
 
     direction = (doc.get("metric") or {}).get("direction", "maximize")
+    if direction not in ("maximize", "minimize"):
+        problems.append(f"metric.direction must be maximize|minimize, got {direction!r}")
     results = doc.get("results") or []
-    by_plan = {str(r.get("plan")): r for r in results}
+    if plans and not results:
+        problems.append("results missing (no ablation plan was executed)")
+    by_plan = {str(r.get("plan")): r for r in results if isinstance(r, dict)}
     for r in results:
+        if not isinstance(r, dict):
+            problems.append("result entry is not a JSON object")
+            continue
         pid = str(r.get("plan"))
         decision = r.get("decision")
         if decision not in DECISIONS:
             problems.append(f"result {pid}: decision must be one of {DECISIONS}, "
                             f"got {decision!r}")
             continue
-        new = r.get("new_value")
-        prev = r.get("prev_value")
-        if new is None:
-            problems.append(f"result {pid}: new_value missing")
+        new_f = _finite_float(r.get("new_value"))
+        prev_raw = r.get("prev_value")
+        prev_f = None if prev_raw is None else _finite_float(prev_raw)
+        if new_f is None:
+            problems.append(f"result {pid}: new_value missing or non-numeric")
             continue
-        expected = ablcritic(prev, new, direction)
-        if decision != expected:
-            problems.append(
-                f"result {pid}: decision {decision} violates the strict rule "
-                f"(mechanical AblCritic says {expected} for prev={prev} new={new})")
-        if decision == "GOOD" and prev is not None and not is_improvement(prev, new, direction):
-            problems.append(f"result {pid}: GOOD declared without strict improvement")
+        if prev_raw is not None and prev_f is None:
+            problems.append(f"result {pid}: prev_value is non-numeric")
+            continue
+        if direction in ("maximize", "minimize"):
+            expected = ablcritic(prev_f, new_f, direction)
+            if decision != expected:
+                problems.append(
+                    f"result {pid}: decision {decision} violates the strict rule "
+                    f"(mechanical AblCritic says {expected} for prev={prev_f} new={new_f})")
+            if decision == "GOOD" and prev_f is not None and not is_improvement(prev_f, new_f, direction):
+                problems.append(f"result {pid}: GOOD declared without strict improvement")
 
     executed = [p for p in plans if str(p.get("id")) in by_plan]
     for p in executed:
@@ -98,18 +121,19 @@ def validate(doc: dict) -> list[str]:
 
     # monotone ledger: current_best must equal the best GOOD outcome seen
     current = doc.get("current_best")
-    if current is not None and results:
-        vals = [r.get("new_value") for r in results
-                if r.get("decision") == "GOOD" and r.get("new_value") is not None]
+    if current is not None and results and direction in ("maximize", "minimize"):
+        vals = [_finite_float(r.get("new_value")) for r in results
+                if isinstance(r, dict) and r.get("decision") == "GOOD"]
+        vals = [v for v in vals if v is not None]
         if vals:
             best = max(vals) if direction == "maximize" else min(vals)
-            try:
-                if abs(float(current) - float(best)) > 1e-9:
-                    problems.append(
-                        f"current_best {current} != best GOOD outcome {best} "
-                        f"(ledger not monotone — state regressed or was hand-edited)")
-            except (TypeError, ValueError):
+            cur_f = _finite_float(current)
+            if cur_f is None:
                 problems.append("current_best is not numeric")
+            elif abs(cur_f - best) > 1e-9:
+                problems.append(
+                    f"current_best {current} != best GOOD outcome {best} "
+                    f"(ledger not monotone — state regressed or was hand-edited)")
     if not (doc.get("problem_id") or doc.get("run_id")):
         problems.append("problem_id/run_id missing (INV-G1 anchor required)")
     return problems

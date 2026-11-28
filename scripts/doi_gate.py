@@ -36,7 +36,9 @@ import urllib.request
 from pathlib import Path
 
 ENTRY_RE = re.compile(r"@(\w+)\s*\{\s*([^,]+),", re.I)
-FIELD_RE = re.compile(r"(\w+)\s*=\s*[\{\"]([^\}\"]*)[\}\"]", re.I)
+FIELD_NAME_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)\s*=\s*")
+DOI_SYNTAX_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+SKIP_ENTRY_KINDS = {"comment", "string", "preamble"}
 CLASSICAL_TYPES = {"book", "inbook", "incollection", "phdthesis", "techreport"}
 # Venues that mint no DOI but publish retrievable BibTeX (the user mandate is
 # "DOI that resolves to bibtex"; where no DOI exists by venue policy, the
@@ -46,12 +48,60 @@ CLASSICAL_TYPES = {"book", "inbook", "incollection", "phdthesis", "techreport"}
 NO_DOI_VENUE_RE = re.compile(r"(jmlr\.org|proceedings\.mlr\.press|/pmlr/|mlr\.press)", re.I)
 
 
+def _parse_bib_fields(body: str) -> dict[str, str]:
+    """Brace-depth aware BibTeX field parser (handles nested braces like {{BCa}})."""
+    fields: dict[str, str] = {}
+    pos, n = 0, len(body)
+    while pos < n:
+        m = FIELD_NAME_RE.search(body, pos)
+        if not m:
+            break
+        key = m.group(1).lower()
+        i = m.end()
+        if i >= n:
+            break
+        ch = body[i]
+        if ch == "{":
+            depth, i = 1, i + 1
+            start = i
+            while i < n and depth > 0:
+                if body[i] == "{":
+                    depth += 1
+                elif body[i] == "}":
+                    depth -= 1
+                i += 1
+            val = body[start:i - 1 if depth == 0 else i]
+        elif ch == '"':
+            i += 1
+            start = i
+            depth = 0
+            while i < n:
+                if body[i] == "{":
+                    depth += 1
+                elif body[i] == "}" and depth > 0:
+                    depth -= 1
+                elif body[i] == '"' and depth == 0 and (i == start or body[i - 1] != "\\"):
+                    break
+                i += 1
+            val = body[start:i]
+            if i < n and body[i] == '"':
+                i += 1
+        else:
+            start = i
+            while i < n and body[i] not in ",}\r\n":
+                i += 1
+            val = body[start:i].strip()
+        fields[key] = val.strip()
+        pos = i
+    return fields
+
+
 def parse_bib(text: str) -> list[dict]:
     entries = []
     for m in ENTRY_RE.finditer(text):
         kind, key = m.group(1).lower(), m.group(2).strip()
-        # field scan within the entry body (crude but sufficient: fields are
-        # key = {value} lines)
+        if kind in SKIP_ENTRY_KINDS:
+            continue
         start = m.end()
         depth, i = 1, start
         while i < len(text) and depth:
@@ -60,8 +110,8 @@ def parse_bib(text: str) -> list[dict]:
             elif text[i] == "}":
                 depth -= 1
             i += 1
-        body = text[start:i]
-        fields = {k.lower(): v for k, v in FIELD_RE.findall(body)}
+        body = text[start:i - 1 if depth == 0 else i]
+        fields = _parse_bib_fields(body)
         entries.append({"kind": kind, "key": key, **fields})
     return entries
 
@@ -112,20 +162,32 @@ def check(ws: Path, offline: bool = False) -> tuple[list[str], dict]:
                             f"no_doi_classical=yes for a DOI-less classical book, "
                             f"or keep the official jmlr/pmlr url for DOI-free venues)")
             continue
+        doi_clean = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.I)
+        if not DOI_SYNTAX_RE.match(doi_clean):
+            problems.append(f"{e['key']}: invalid DOI syntax {doi!r} (must match 10.<registrant>/<suffix>)")
+            continue
         stats["with_doi"] += 1
         if offline:
             continue
-        rec = resolve_doi(doi)
-        if rec is None:
+        rec = resolve_doi(doi_clean)
+        if rec is None or "@" not in rec:
             stats["unverifiable"] += 1
             problems.append(f"{e['key']}: DOI {doi} does not resolve to a BibTeX "
                             f"record (drop the entry or fix the DOI — a DOI that "
                             f"cannot be retrieved is not a citation)")
             continue
+        parsed_rec = parse_bib(rec)
+        rec_title = (parsed_rec[0].get("title") if parsed_rec else None)
+        if not rec_title:
+            m = re.search(r"title\s*=\s*[\{\"]([^\}\"]+)", rec, re.I)
+            rec_title = m.group(1) if m else None
+        if not parsed_rec and not rec_title:
+            stats["unverifiable"] += 1
+            problems.append(f"{e['key']}: DOI {doi} returned non-BibTeX content")
+            continue
         stats["resolved"] += 1
-        m = re.search(r"title\s*=\s*[\{\"]([^\}\"]+)", rec, re.I)
-        if m and e.get("title"):
-            a, b = _norm_title(m.group(1)), _norm_title(e["title"])
+        if rec_title and e.get("title"):
+            a, b = _norm_title(rec_title), _norm_title(e["title"])
             if a and b:
                 overlap = len(a & b) / max(1, min(len(a), len(b)))
                 if overlap < 0.8:

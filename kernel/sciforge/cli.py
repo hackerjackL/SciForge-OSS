@@ -183,6 +183,9 @@ def main(argv=None) -> int:
         return cmd_run(a)
     if a.cmd == "step":
         k = Kernel(a.workspace)
+        if k.log.path.exists() and not k.log.verify_chain().get("ok", True):
+            print(json.dumps({"status": "blocked", "reason": "event_log_integrity_broken"}, indent=2))
+            return 2
         print(json.dumps(k.step(), indent=2, ensure_ascii=False))
         return 0
     if a.cmd == "resume":
@@ -191,6 +194,12 @@ def main(argv=None) -> int:
         print(f"recovery: {action}")
         if action == "fresh":
             print("nothing to resume"); return 1
+        if action in ("wait", "integrity_broken"):
+            print(json.dumps({"status": "blocked", "reason": action}, indent=2))
+            return 2
+        if action == "completed":
+            print(json.dumps({"status": "done", "phase": k.rs.data.get("current_phase")}, indent=2))
+            return 0
         r = k.run() if a.loop else k.step()
         print(json.dumps(r, indent=2, ensure_ascii=False))
         return 0
@@ -481,7 +490,9 @@ def cmd_gate(a) -> int:
     elif a.which == "wrapup":
         p = run_py("scripts/sciforge_audit.py", [str(a.workspace)])
     else:
-        p = run_py("scripts/check_figure_embedding.py", [str(a.workspace), "--require-renderer"])
+        p = run_py("scripts/check_figure_embedding.py",
+                   [str(a.workspace / "paper"), "--require-renderer",
+                    "--figures-dir", str(a.workspace / "figures")])
     print(p.stdout or p.stderr)
     return p.returncode
 

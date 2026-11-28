@@ -509,8 +509,8 @@ class Kernel:
     # kernel must not block a foreground subprocess on it. Launch once, poll per
     # step; a dead kernel orphan-harms nothing (the claude child survives and
     # a re-launched kernel adopts its result from the outfile).
-    def _host_cmd(self, pid: str, ph: dict) -> tuple[list[str], str]:
-        prompt = self._phase_prompt(pid, ph)
+    def _host_cmd(self, pid: str, ph: dict, bundle: Path | None = None) -> tuple[list[str], str]:
+        prompt = self._phase_prompt(pid, ph, bundle=bundle)
         if ph.get("_host") == "codex":
             return ["codex", "exec", prompt], "codex"
         cmd = ["claude", "-p", prompt, "--output-format", "json",
@@ -566,7 +566,7 @@ class Kernel:
             v.cost_usd = v.cost_usd or cost or None
             self.log.emit(pid, "host_result", {"raw": str(result)[:2000], "cost_usd": cost})
             return v
-        cmd, binname = self._host_cmd(pid, ph)
+        cmd, binname = self._host_cmd(pid, ph, bundle=bundle)
         # claude absent -> fall back to manual bundle protocol (host answers done.json)
         import shutil as _sh
         if _sh.which(cmd[0]) is None:
@@ -668,8 +668,8 @@ class Kernel:
         return Verdict("BLOCKED", reason_code=f"await_host:{pid}",
                        notes=f"host must answer {done.relative_to(self.ws)} per bundle {bundle.relative_to(self.ws)}")
 
-    def _phase_prompt(self, pid, ph) -> str:
-        b = bundle_mod.build(self.ws, ph, self.budget)
+    def _phase_prompt(self, pid, ph, bundle: Path | None = None) -> str:
+        b = bundle if bundle is not None else bundle_mod.build(self.ws, ph, self.budget)
         return (f"You are executing SciForge-OSS pipeline phase {pid} ({ph['name']}) "
                 f"as the host agent. Follow the pointer-load bundle EXACTLY; read "
                 f"{b} first. Repo root: {REPO_ROOT}. Workspace: {self.ws}. "
@@ -1559,7 +1559,23 @@ class Kernel:
         idea-regeneration targets, the REP fallback check, and the decision-level
         KILL_DECISIONS.jsonl record."""
         lid = lb["id"]
-        target = lb.get("target")
+        declared_target = lb.get("target")
+        target = declared_target
+        # Resolve composite PIVOT-or-KILL targets mechanically so current_phase
+        # never lands on a non-existent phase id like "5-or-2".
+        if str(target) in ("5-or-2", "2-or-5"):
+            bdoc = self.budget or {}
+            pivots_used = int(bdoc.get("pivot_count", 0) or 0)
+            pivots_max = int((bdoc.get("limits") or {}).get("pivot_count_max", 2) or 0)
+            explicit_kill = "kill" in str(v.reason_code or "").lower()
+            if not explicit_kill and pivots_used < pivots_max:
+                target = "5"
+                try:
+                    accrue(self.ws, phase=pid, pivot=True)
+                except Exception:
+                    pass
+            else:
+                target = "2"
         # anti-deadloop #2: re-entry must consume failure evidence
         ev = self.ws / FAILED_IDEAS_REL
         if ev.exists():
@@ -1585,6 +1601,8 @@ class Kernel:
                    "rep_fallback": fb_check.get("status"),
                    "trigger_verdict": v.v, "trigger": probe.get("trigger", ""),
                    "budget_left": (cap - (used + 1)) if cap >= 0 else None}
+        if declared_target != target:
+            payload["declared_target"] = declared_target
         if probe.get("class"):
             payload["class"] = probe["class"]
         for key in ("streak", "classes", "idea_id", "pool", "note", "lock",
@@ -1985,12 +2003,17 @@ class Kernel:
         # at the root, listing what to open first (workspace_hygiene gate
         # verifies its existence at wrap-up).
         flags = rs.get("flags", {})
+        has_appendix = (self.ws / "paper" / "appendix.pdf").exists()
+        manuscript_line = (
+            "- `paper/main.pdf` — the manuscript (appendix: `paper/appendix.pdf`)"
+            if has_appendix else "- `paper/main.pdf` — the manuscript"
+        )
         idx = [f"# {rs.get('run_id')} — run index",
                "", f"**Problem:** {rs.get('problem', '')}",
                f"**Mode / discipline / claim:** {flags.get('mode', 'full')} / "
                f"{flags.get('discipline', 'strict')} / {flags.get('claim_mode', 'attribution')}",
                "", "## Open these first",
-               "- `paper/main.pdf` — the manuscript (appendix: `paper/appendix.pdf` when present)",
+               manuscript_line,
                "- `output/RUN_PREPRINT.md` — machine digest of the run",
                "- `results.json` / `results/` — headline numbers and per-cell data",
                "- `.sciforge/verdicts/` — every mechanical gate verdict",
@@ -2018,7 +2041,12 @@ class Kernel:
         pid = self.rs.data.get("current_phase")
         ph = self.graph.phases.get(pid)
         if ph is None:
-            return {"status": "done", "phase": pid}
+            self.rs.status = "paused_blocked"
+            self.rs.update(reason_code=f"unknown_phase:{pid}")
+            self.rs.write()
+            self.log.emit(str(pid or "?"), "blocked", {"reason_code": f"unknown_phase:{pid}"})
+            return {"status": "blocked", "phase": pid,
+                    "reason": "unknown_phase", "reason_code": f"unknown_phase:{pid}"}
         if self.rs.status == "paused_checkpoint" and self.appr.pending_records():
             pend = self.appr.pending_records()
             return {"status": "blocked_checkpoint", "pending": [p["checkpoint"] for p in pend],
@@ -2183,13 +2211,8 @@ def _child_alive(pid: int) -> bool:
 
 
 def _ord(ph) -> int:
-    try:
-        return int(ph["id"])
-    except ValueError:
-        try:
-            return int(ph["id"].split(".")[0])
-        except Exception:
-            return 0
+    m = re.match(r"^(\d+)", str(ph.get("id", "")))
+    return int(m.group(1)) if m else 0
 
 
 def _tail(p: Path, n: int) -> str:

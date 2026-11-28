@@ -1,9 +1,11 @@
 ---
 name: method-registry
-version: 1.8.0
 description: "Build the 8-section method registry + hash-lock Section 3 + human approval gate. Phase 5. Invoke after idea selection to pre-register the methodology before derivation."
-type: reference-skill
-role: method-registry-builder
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: reference-skill
+  role: method-registry-builder
 ---
 
 # Method Registry (SciForge-OSS — Discipline-Agnostic)

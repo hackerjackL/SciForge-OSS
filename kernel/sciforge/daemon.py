@@ -203,11 +203,15 @@ class QueueStore:
     def heartbeat(self, run_id: str, worker: str,
                   lease_seconds: float = LEASE_SECONDS) -> bool:
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE runs SET lease_until=?, updated_at=? "
-                "WHERE run_id=? AND worker=? AND state='running'",
-                (time.time() + lease_seconds, time.time(), run_id, worker))
-            self._conn.commit()
+            try:
+                cur = self._conn.execute(
+                    "UPDATE runs SET lease_until=?, updated_at=? "
+                    "WHERE run_id=? AND worker=? AND state='running'",
+                    (time.time() + lease_seconds, time.time(), run_id, worker))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             return cur.rowcount == 1
 
     def finish(self, run_id: str, state: str, result: dict | None = None,
@@ -215,41 +219,54 @@ class QueueStore:
         now = time.time()
         blob = json.dumps(result, ensure_ascii=False, default=str) if result is not None else None
         with self._lock:
-            self._conn.execute(
-                "UPDATE runs SET state=?, finished_at=?, updated_at=?, result=?, "
-                "last_error=?, worker=NULL, lease_until=NULL WHERE run_id=?",
-                (state, now, now, blob, error, run_id))
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    "UPDATE runs SET state=?, finished_at=?, updated_at=?, result=?, "
+                    "last_error=?, worker=NULL, lease_until=NULL WHERE run_id=?",
+                    (state, now, now, blob, error, run_id))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def requeue(self, run_id: str, reset_attempts: bool = True,
-                note: str | None = None) -> dict | None:
+                note: str | None = None, *, allow_running: bool = False) -> dict | None:
         now = time.time()
+        states_sql = "('blocked','failed','running')" if allow_running else "('blocked','failed')"
         with self._lock:
-            if reset_attempts:
-                self._conn.execute(
-                    "UPDATE runs SET state='queued', worker=NULL, worker_host=NULL, "
-                    "worker_pid=NULL, lease_until=NULL, finished_at=NULL, "
-                    "updated_at=?, attempts=0, "
-                    "last_error=COALESCE(?, last_error) WHERE run_id=?",
-                    (now, note, run_id))
-            else:
-                self._conn.execute(
-                    "UPDATE runs SET state='queued', worker=NULL, worker_host=NULL, "
-                    "worker_pid=NULL, lease_until=NULL, finished_at=NULL, updated_at=?, "
-                    "last_error=COALESCE(?, last_error) WHERE run_id=?",
-                    (now, note, run_id))
-            self._conn.commit()
+            try:
+                if reset_attempts:
+                    self._conn.execute(
+                        "UPDATE runs SET state='queued', worker=NULL, worker_host=NULL, "
+                        "worker_pid=NULL, lease_until=NULL, finished_at=NULL, "
+                        "updated_at=?, attempts=0, "
+                        f"last_error=COALESCE(?, last_error) WHERE run_id=? AND state IN {states_sql}",
+                        (now, note, run_id))
+                else:
+                    self._conn.execute(
+                        "UPDATE runs SET state='queued', worker=NULL, worker_host=NULL, "
+                        "worker_pid=NULL, lease_until=NULL, finished_at=NULL, updated_at=?, "
+                        f"last_error=COALESCE(?, last_error) WHERE run_id=? AND state IN {states_sql}",
+                        (now, note, run_id))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return self.get(run_id)
 
     def cancel(self, run_id: str, note: str | None = None) -> dict | None:
         now = time.time()
         with self._lock:
-            self._conn.execute(
-                "UPDATE runs SET state='cancelled', finished_at=?, updated_at=?, "
-                "last_error=COALESCE(?, last_error), worker=NULL, lease_until=NULL "
-                "WHERE run_id=? AND state IN ('queued','blocked','failed')",
-                (now, now, note, run_id))
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    "UPDATE runs SET state='cancelled', finished_at=?, updated_at=?, "
+                    "last_error=COALESCE(?, last_error), worker=NULL, lease_until=NULL "
+                    "WHERE run_id=? AND state IN ('queued','blocked','failed')",
+                    (now, now, note, run_id))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return self.get(run_id)
 
     def recover_stale(self, archive: Path) -> list[dict]:
@@ -281,7 +298,8 @@ class QueueStore:
                     f"({MAX_ATTEMPTS})"))
             else:
                 self.requeue(rid, reset_attempts=False,
-                             note="recovered after worker crash")
+                             note="recovered after worker crash",
+                             allow_running=True)
             updated = self.get(rid)
             if updated:
                 recovered.append(updated)
@@ -444,6 +462,11 @@ class Daemon:
             self._record_crash(ws, rid, error)
         finally:
             try:
+                if lock_owned_by_this_process(ws):
+                    release_lock(ws)
+            except Exception:
+                pass
+            try:
                 self.store.finish(rid, terminal, result=result, error=error)
             except Exception:
                 pass  # row stays 'running'; restart takeover will recover it
@@ -508,7 +531,7 @@ class Daemon:
             for prob in new:
                 rid = f"{prob['source_id']}_{prob['id']}"
                 if not valid_run_id(rid):  # source ids become directory names
-                    rid = re.sub(r"[^A-Za-z0-9._-]+", "_", rid).strip("._-") or \
+                    rid = re.sub(r"[^A-Za-z0-9._-]+", "_", rid).strip("._-")[:128] or \
                         f"Q{int(time.time() * 1000)}"
                 self.enqueue(rid, prob["problem"])
         except Exception:
@@ -552,6 +575,9 @@ class Daemon:
                     n = int(self.headers.get("content-length") or 0)
                 except ValueError:
                     self._send(400, {"error": "bad content-length"})
+                    return None
+                if n < 0:
+                    self._send(400, {"error": "negative content-length"})
                     return None
                 if n > 1_048_576:
                     self._send(413, {"error": "body too large"})

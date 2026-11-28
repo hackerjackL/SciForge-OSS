@@ -3,7 +3,7 @@
 > **[中文](README.zh.md)** | **[English](README.md)**
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.8.0-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.8.1-green.svg)](CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![GitHub](https://img.shields.io/badge/repo-gitcode-blue)](https://gitcode.com/GewisLab/SciForge-OSS)
 [![AI for Science](https://img.shields.io/badge/AI%20for-Science-ff69b4)](https://gitcode.com/GewisLab/SciForge-OSS)
@@ -163,7 +163,7 @@ sciforge init ./my-research   # 在指定目录初始化一个 SciForge 项目�
 若不想用 npm，可直接 clone 后用 `bin/sciforge.js`（无外部依赖，纯 Node stdlib）：
 
 ```bash
-git clone https://github.com/hackerjackL/SciForge-OSS.git
+git clone https://gitcode.com/GewisLab/SciForge-OSS.git
 cd SciForge-OSS
 
 # 直接用 node 调 bin（无需安装）
@@ -178,11 +178,17 @@ sciforge --help
 
 `package.json` 的 `bin` 字段注册 `sciforge` 命令指向 `./bin/sciforge.js`；`files` 字段声明分发内容（`skills/` + `AGENT_GUIDE.md` + 根 `SKILL.md` + `bin/`）。scoped 名 `@gewislab/sciforge-oss` 表示 npm registry 上该包归属 `gewislab` 组织。
 
-### 方式四：将技能文件加入已有研究项目
+### 方式三：导出标准自包含 Agent Skills（`agentskills.io`）或加入已有项目
 
 ```bash
-cp -r SciForge-OSS/skills/ /your-project/
-cp SciForge-OSS/AGENT_GUIDE.md /your-project/
+# 导出全部标准自包含 Skill（自动内联 shared-references 到各技能的 references/）
+sciforge skills export --all --out ~/.agents/skills
+
+# 或按需导出单个技能给 Claude Code / Codex / Cursor / Antigravity
+sciforge skills export --skill paper-writing --out ~/.claude/skills
+
+# 或导出零脚本纯 Markdown 可移植 Skill 包
+sciforge skills export --all --profile portable-md --out ./dist/portable-skills
 ```
 
 ### AI agent 配置
@@ -264,7 +270,6 @@ Problem
   ├─ Phase 11–13  : 统一绘图 / 论文写作 / 零警告编译
   └─ Phase 14–16  : 评审与 rebuttal / 引用审计 / 可发表性 / 归档
 ```
-```
 
 > **命名说明**：旧文档把这条流水线称为 “21-phase”。21 是 v1.5.0 之前的节点数；现行可执行拓扑是 `kernel/config/phasegraph.json` 中的 26 节点 DAG，未来还可能继续增长。现行文档统一写 “26 节点”；“21-phase”只作为历史别名保留。
 
@@ -308,7 +313,6 @@ Phase 14: /auto-review-loop — 跨模型评审 + kill-argument（MUST）
 Phase 15: /citation-audit — 多层引用 + DOI 审计（arXiv 存在性 + CrossRef DOI/元数据强制；Semantic Scholar 第 3 层可达时运行，降级须显式披露）
 Phase 15.5: /publishability-score — 6 维可发表性门
 Phase 16: 最终组装 + 产物归档
-```
 ```
 
 ## 快速开始

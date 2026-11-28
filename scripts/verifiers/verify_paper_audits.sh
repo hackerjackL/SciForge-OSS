@@ -179,21 +179,31 @@ PYEOF
             continue
         fi
 
-        # Containment: audited inputs must stay inside the workspace. A key
-        # that escapes it (e.g. "../../etc/hostname" or an absolute path
-        # outside) is an audit-integrity violation — refuse, do not hash.
-        local resolved ws_resolved
-        resolved="$(realpath -m -- "$candidate" 2>/dev/null || echo "$candidate")"
-        ws_resolved="$(realpath -m -- "$WS" 2>/dev/null || echo "$WS")"
-        if [[ "$resolved" != "$ws_resolved"/* ]]; then
-            echo "STALE: ${name}: audited input escapes the workspace (refusing to hash): $key" >&2
-            exit 1
-        fi
+        # Containment & SHA-256 verification via Python (portable across Linux
+        # and macOS stock bash 3.2; avoids GNU-only realpath -m and bash 4 ${var,,}).
+        local py_rc=0
+        "$PY" - "$WS" "$candidate" "$expected" "$name" "$key" <<'PY' || py_rc=$?
+import hashlib, sys
+from pathlib import Path
 
-        actual=$(sha256sum "$candidate" | cut -d' ' -f1)
-        if [[ "${actual,,}" != "${expected,,}" ]]; then
-            echo "STALE: ${name}: hash mismatch for $key (audited ${expected:0:12}... != current ${actual:0:12}...)" >&2
-            exit 1
+ws_root = Path(sys.argv[1]).resolve()
+cand = Path(sys.argv[2]).resolve()
+expected = sys.argv[3].lower()
+name, key = sys.argv[4], sys.argv[5]
+
+try:
+    cand.relative_to(ws_root)
+except ValueError:
+    print(f"STALE: {name}: audited input escapes the workspace (refusing to hash): {key}", file=sys.stderr)
+    sys.exit(1)
+
+actual = hashlib.sha256(cand.read_bytes()).hexdigest().lower()
+if actual != expected:
+    print(f"STALE: {name}: hash mismatch for {key} (audited {expected[:12]}... != current {actual[:12]}...)", file=sys.stderr)
+    sys.exit(1)
+PY
+        if [[ "$py_rc" -ne 0 ]]; then
+            exit "$py_rc"
         fi
     done <<< "$listing"
 

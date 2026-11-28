@@ -937,7 +937,8 @@ class RunState:
             d["budget_snapshot"] = budget_snapshot
         if verdict is not None:
             d["phase_verdicts"] = d.get("phase_verdicts", {})
-            d["phase_verdicts"][d.get("current_phase", "")] = verdict
+            vkey = last_boundary if last_boundary is not None else d.get("current_phase", "")
+            d["phase_verdicts"][vkey] = verdict
         if reason_code is not None:
             d["reason_code"] = reason_code
         d["schema_version"] = "2.0"
@@ -1371,17 +1372,19 @@ def recover(log: EventLog, rs: RunState, ws: Path) -> str:
     who can read the key -- see the integrity-level block near GENESIS_HASH.
     """
     ws = Path(ws)
+    if log.path.exists():
+        integrity = log.verify_chain()
+        if not integrity.get("ok", True):
+            if rs.data:
+                rs.status = "paused_blocked"
+                rs.update(reason_code="event_log_integrity_broken")
+                try:
+                    rs.write()
+                except Exception:
+                    pass
+            return "integrity_broken"
     if not rs.data:
         return "fresh" if _claim_or_owned(ws) else "wait"
-    integrity = log.verify_chain()
-    if not integrity.get("ok", True):
-        rs.status = "paused_blocked"
-        rs.update(reason_code="event_log_integrity_broken")
-        try:
-            rs.write()
-        except Exception:
-            pass
-        return "integrity_broken"
     if rs.status in ("completed", "killed"):
         return "completed"
 

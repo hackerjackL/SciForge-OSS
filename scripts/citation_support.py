@@ -38,10 +38,12 @@ from pathlib import Path
 
 NUM_CLAIM = re.compile(r"(\d+(?:\.\d+)?\s*%|\d+\.\d+|\b\d+\.\d+x\b|outperform\w*\s+by|"
                        r"improve\w*\s+by|\bby \d|reduc\w+ \d|increase\w+ \d)")
-SELF_REF = re.compile(r"(Table|Fig(ure)?|\\ref)\s*\\?(ref|eq)?", re.I)
-CITE = re.compile(r"\\cite[tp]?\{")
-CITEKEY = re.compile(r"\\cite[tp]?\{([^}]*)\}")
-BIBKEY = re.compile(r"@\w+\{([^,]+),")
+SELF_REF = re.compile(
+    r"\b(?:Table|Fig(?:ure)?\.?)\s*(?:~?\d+|\\ref\b)|\\(?:eq)?ref\{", re.I
+)
+CITE = re.compile(r"\\(?:[a-z]*cite[a-z]*\*?)(?:\[[^\]]*\])*\{")
+CITEKEY = re.compile(r"\\(?:[a-z]*cite[a-z]*\*?)(?:\[[^\]]*\])*\{([^}]*)\}")
+BIBKEY = re.compile(r"@(?!comment\b|string\b|preamble\b)\w+\{([^,]+),", re.I)
 
 MAX_SENT = 320
 
@@ -124,7 +126,10 @@ def main(argv=None) -> int:
         for p in problems:
             print(f"citation_support: FAIL — {p}")
         return 2
-    print("citation_support: PASS (or SKIP — no paper)")
+    if not (paper / "main.tex").exists():
+        print("citation_support: SKIP — no paper")
+        return 0
+    print("citation_support: PASS")
     return 0
 
 

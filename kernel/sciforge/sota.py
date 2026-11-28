@@ -132,11 +132,22 @@ def record_iteration(ws: Path, variant: str, legs: dict[str, dict],
     target = load_target(ws) or {}
     state = load_state(ws)
     benches = {b["name"]: b for b in target.get("benchmarks", [])}
-    closed, per_leg_ci = {}, {}
+    closed, per_leg_ci, unmeasured = {}, {}, []
     for name, leg in legs.items():
         b = benches.get(name) or {}
         base = float(b.get("baseline", leg.get("baseline", 0.0)))
-        opt = float(b.get("optimum", b.get("incumbent", leg.get("score", 0.0))))
+        # A leg with no declared optimum/incumbent has NO measurable gap, so its
+        # closed fraction is not computable. Falling back to the candidate's own
+        # score (the old behaviour) sets optimum := score, which makes
+        # closed_fraction return 1.0 for EVERY result — including a regression —
+        # because the candidate has "closed" the gap to a target it just defined
+        # as itself. Disclose the leg as unmeasured instead of inventing a
+        # perfect score for it.
+        declared = b.get("optimum", b.get("incumbent"))
+        if declared is None:
+            unmeasured.append(name)
+            continue
+        opt = float(declared)
         direction = b.get("direction", target.get("direction", "maximize"))
         score = float(leg["score"])
         if direction == "minimize":
@@ -155,6 +166,10 @@ def record_iteration(ws: Path, variant: str, legs: dict[str, dict],
            "headline": round(head, 6), "valid": gates["valid"],
            "invalid_reasons": gates["reasons"], "promoted": bool(improved),
            "note": note[:400]}
+    if unmeasured:
+        # Carried on the record so a reader cannot mistake "scored 1.0 on the
+        # remaining legs" for "every leg was measured".
+        rec["unmeasured_legs"] = sorted(unmeasured)
     state.setdefault("iterations", []).append(rec)
     if improved:
         state["best"] = {"variant": variant, "headline": round(head, 6),

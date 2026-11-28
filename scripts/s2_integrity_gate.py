@@ -34,8 +34,10 @@ def main() -> int:
         try:
             from sciforge.providers import Providers
             prov = Providers(workspace=args.workspace)  # per-call usage -> .sciforge/USAGE_LOG.jsonl
-        except Exception:
-            prov = None
+        except Exception as exc:
+            print("s2_integrity FAIL (1 violation(s)):")
+            print(f"  - [D1] providers:0 --strict-llm requested but provider gateway failed to initialize: {exc}")
+            return 2
     status, doc = mon_mod.evaluate(args.workspace, providers=prov)
     if status == "SKIP":
         print(f"s2_integrity SKIP: {doc.get('note', 'not applicable')}")

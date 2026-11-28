@@ -216,7 +216,7 @@ def test_l6_does_not_steal_l5s_reproducible_negative_result(tmp_path):
     _install(ws, {"6b": {"verdict": "FAIL", "notes": "ratio 1.31 on 3/3 seeds"}})
     r = k.step()
     assert r["status"] == "loopback", r
-    assert r["id"] == "L5" and r["to"] == "5-or-2"
+    assert r["id"] == "L5" and r["to"] == "5"
     assert not _loopbacks(k, "L6")
 
 

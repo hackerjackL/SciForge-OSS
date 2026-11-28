@@ -1,9 +1,11 @@
 ---
 name: logic-verification
-version: 1.8.0
 description: "6-dimension logical consistency audit + 20-category issue taxonomy + acceptance gate (zero FATAL/CRITICAL). Phase 8. Invoke to rigorously verify a derivation/argument/proof."
-type: support-skill
-role: logical-consistency-auditor
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: support-skill
+  role: logical-consistency-auditor
 ---
 
 # Logic Verification (SciForge-OSS — Structured Proof Checking, Discipline-Agnostic)

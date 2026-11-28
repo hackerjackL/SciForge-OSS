@@ -136,7 +136,6 @@ Phase 15: /citation-audit — multi-layer citation + DOI audit (arXiv + CrossRef
 Phase 15.5: /publishability-score — 6-dimension publishability gate
 Phase 16: final assembly + artifact archival
 ```
-```
 
 ### Fallback contract (bounded 3 rounds)
 
@@ -269,6 +268,7 @@ But the **canonical** workflow is the full 26-node orchestrator loop — partial
 
 ## See Also
 
+- [`SKILL.md`](SKILL.md) — root `agentskills.io` package manifest (`sciforge skills check|sync|export` validates spec compliance, keeps `.agents/skills/` & `.atomcode/skills/` synced, and exports standalone self-contained single/multi-skill packages)
 - [`README.md`](README.md) — project overview + skill catalog + comparison with main SciForge
 - Problem input: the human user's prompt (Q-id + problem statement); no problem index file ships with the repo
 - [`skills/orchestrator/auto-pipeline/SKILL.md`](skills/orchestrator/auto-pipeline/SKILL.md) — the 26-node DAG loop orchestrator

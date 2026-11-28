@@ -367,14 +367,25 @@ def _audit_inputs_changed(ws_root, hashes: dict) -> list[str]:
     hash that contradicts the bytes on disk is a violation.
     """
     changed: list[str] = []
+    root_resolved = Path(ws_root).resolve() if ws_root else None
     for rel, recorded in sorted(hashes.items()):
         want = _norm_audit_hash(recorded)
-        if not want:
+        if not want or root_resolved is None:
             continue
-        target = (Path(ws_root) / str(rel)) if ws_root else None
-        try:
-            if target is None or not target.is_file():
+        target = None
+        for cand in (root_resolved / str(rel), root_resolved / "paper" / str(rel)):
+            try:
+                resolved = cand.resolve()
+                if not resolved.is_relative_to(root_resolved):
+                    continue
+                if resolved.is_file():
+                    target = resolved
+                    break
+            except OSError:
                 continue
+        if target is None:
+            continue
+        try:
             actual = hashlib.sha256(target.read_bytes()).hexdigest()
         except OSError:
             continue
@@ -415,9 +426,11 @@ def post_checks(filename, data, ws_root=None):
                 "budget_floor.satisfied=false forbids verdict PASS "
                 "(experiment-execution hard rule: only IN_PROGRESS or BLOCKED allowed)"
             )
-        if verdict == "PASS" and "completion_justification" not in data:
+        cj = data.get("completion_justification")
+        cj_nonempty = bool(cj.strip()) if isinstance(cj, str) else bool(cj)
+        if verdict == "PASS" and not cj_nonempty:
             errors.append(
-                "verdict PASS declares completion and requires completion_justification "
+                "verdict PASS declares completion and requires non-empty completion_justification "
                 "(attempted routes + status of each + remaining untried routes)"
             )
 
@@ -488,6 +501,12 @@ def post_checks(filename, data, ws_root=None):
                         "verification_depth=2-layer-degraded still requires the "
                         "two mandatory layers (arxiv, crossref) in "
                         "layers_verified, got %r" % (layers,)
+                    )
+            elif depth is None:
+                if (l3_unavailable or l3 == "not_attempted") and s2_claimed:
+                    errors.append(
+                        "layers_verified claims semantic_scholar while layer3_status=%r "
+                        "(a layer that did not run cannot be claimed)" % (l3,)
                     )
 
     # post-check 2 was documented as "must carry audited_input_hashes" and the

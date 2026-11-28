@@ -1,12 +1,14 @@
 ---
 name: sciforge-oss
-type: skill-package
-role: ai-scientist-framework
-version: 1.8.0
-description: "SciForge — Skill-driven universal research runtime (v1.7.2: ScientistTwo parity + AAR anti-Goodhart layer — subset→full-set experiment ladder with 3-state Critic as a 6c boundary gate, 5–6-plan ablation ledger + strict AblCritic at phase 10, score<8 rebuttal loop + Meta-Review {ACCEPT|REFINE}, anchor-calibrated review scores, reward-hacking + method↔code parity completeness audit at wrap-up, exploration-guaranteed idea evolution, CPU-only bench/s2demo in the ScientistTwo mold). Knowledge layer: pure-Markdown Skill Library (26-node DAG, 27 sub-skills, 31+ contracts, any scientific idea → submission-ready SCI paper). v1.6.0 made evidence verifiable (kernel-enforced security scan, TDAL joint confidence, fantasy 5-gate, Arb certified intervals, sentence-level citation support, SMOKE gate, injection sanitizer, rate limiter, dual-timer). v1.5.0 added the split: *what to do* stays in Markdown; *how it is enforced* moves into the optional kernel/ (Python >= 3.10, stdlib-only): code state machine (phasegraph.json), event-sourced resume (kill -9 recoverable), mechanical gates in the control flow (validate_verdicts/security_scan/gap_gate/leakage_scan figure+compile gates — silent gate-skipping is structurally impossible), HITL checkpoints as data, role-tiered providers with real token accounting, sandbox experiment dispatch (Seatbelt/bwrap), worker pool, cross-model review panel with adjudication, headless serve daemon — and the RSI evolution layer (PUCT + MAP-Elites search over SKILL.md patches, three-shard held-out scoring over the golden problem set (40/40/20 split; the reported improvement number comes from the unseen test shard, refused when the shard is too small to mean anything), pre-flight probe, scorer freeze, human merge through full CI with auto-rollback). Two modes: A) skills-only — any Markdown agent runs /auto-pipeline as before; B) skills+kernel — sciforge run --host claude|codex. Absorbs openJiuwen/ScienceDiscovery + AI-Scientist v2 + EvoScientist + DeepScientist + STORM + ScientistTwo (arXiv:2609.19644) lessons. Headless-first: macOS/Linux, Docker included, no UI anywhere."
-entry: skills/orchestrator/auto-pipeline/SKILL.md
+description: "Discipline-agnostic AI Scientist skill suite (26-node DAG, 28 modular Agent Skills, 31+ verifiable contracts) with an optional Python stdlib runtime kernel and RSI evolution loop. Covers literature retrieval with multi-layer anti-hallucination citation verification, MCTS idea discovery, falsification, method hash-locking, sandboxed experiments, logic/leakage audits, Nature-grade figures, and elsarticle LaTeX compilation. Use when running end-to-end autonomous scientific research or invoking any individual research audit/writing skill."
 license: MIT
-tags: [ai-scientist, research, latex, open-science, discipline-agnostic, runtime-kernel, rsi, auto-research]
+compatibility: "Any Agent Skills (agentskills.io) or Markdown-capable host (Claude Code, Codex, Cursor, Antigravity, OpenClaw); optional Python >= 3.10 stdlib runtime kernel."
+metadata:
+  version: "1.8.1"
+  type: skill-package
+  role: ai-scientist-framework
+  entry: skills/orchestrator/auto-pipeline/SKILL.md
+  tags: "ai-scientist, research, latex, open-science, discipline-agnostic, runtime-kernel, rsi, auto-research"
 ---
 
 # SciForge — AI for Scientist Anything

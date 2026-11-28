@@ -2,6 +2,55 @@
 
 > **Historical naming note**: entries before v1.7.2 may say “21-phase”. The current executable topology is the 26-node DAG in `kernel/config/phasegraph.json`; entries below are preserved as written.
 
+## [1.8.1] - 2026-11-28 全仓审计收口：四个「报了已修但其实还在」的 P0
+
+> 版本主题：**一次全仓审计发现四个 P0 缺陷在此前的修复报告里被写成「已修复」，但磁盘上依然活着。本轮把它们真正修掉，并补上能抓住旧行为的回归测试。** 按 VERSIONING §2.3，安全边界与记账正确性的行为改变属补丁号范围，故从 1.8.0 补为 1.8.1。
+
+本轮的核心方法教训：**这四个缺陷全部存在于一套 1,195 项全绿的测试套件之下**。测试全绿不等于没有漏洞——它只等于「被覆盖的行为没有退化」。四个缺陷中有三个根本没有任何测试覆盖，第四个的测试写的是与实现同一错形状的 fixture。所以本轮的每个修复都配了**对抗性**测试：构造恶意输入、断言系统拒绝它，而不是断言某条代码路径存在。
+
+### A. `apply_patch` 路径穿越：`editable()` 只查前缀（安全边界）
+
+`editable()` 的判据是 `path.startswith(MUTABLE_ALLOW)`，而 `skills/../../kernel/sciforge/pipeline.py` 同样以 `skills/` 开头——前缀检查看不见 `..`。`apply_patch` 随后执行 `root / p`，穿越路径就落到 sandbox 之外；而 `checkout` 缺省为 `REPO_ROOT`，即**真实主仓**。
+
+- 实测复现（修复前）：`editable("skills/../../outside/victim.txt")` → `True`；`apply_patch` 返回 `ok: True` 并成功改写沙箱外的文件。
+- 修法：`editable()` 增加相对路径校验（拒绝绝对路径、驱动器号、`..`/`.`/空段），`apply_patch` 增加 `_resolve_within()` 作为第二层——resolve 后必须仍在 root 内，挡住 skills/ 内的符号链接外指。穿越的 op 以 `path_escapes_root` 拒绝，不再是 `frozen_path`（两者语义不同：前者是逃逸企图，后者是冻结保护）。
+
+### B. `sota.record_iteration` optimum 回退：把退步打成满分（记账正确性）
+
+某条 leg 未声明 `optimum`/`incumbent` 时，`opt` 回退到 **候选自己的 score**。于是 `closed_fraction(score, base, score)` 恒为 1.0——候选「闭合」了到一个它把自己定义成的目标的 gap。
+
+- 实测复现（修复前）：baseline 10.0、候选 6.0（退步）→ `closed_fraction = 1.0`；候选 15.0（进步）→ 同样 1.0。**退步与进步不可区分。**
+- 修法：没有声明 optimum 的 leg **不计分**，并写入决策记录的 `unmeasured_legs` 字段——与「未测量 ≠ 测得为零」的项目纪律一致，读者无法把「剩余 leg 满分」误读成「所有 leg 都测过了」。
+
+### C. `s2/ideas.record_round` 从不写 `seed_candidates`：探索保证结构性失效
+
+`next_exploration_seed()` 读 `seed_candidates`，但全仓**没有任何代码写它**——一个只有读者没有写者的字段。docstring 承诺的「每轮强制混入 ≥1 个未探索 seed」的探索保证因此永远返回 `None`。
+
+- 修法：`record_round` 累积写入候选**宇宙**（`seeds`，而非本轮混合池 `pool`——pool 的 id 会同时进 `explored_ids`，写它会让「未探索」恒为空集）。
+- 实测：宇宙含 s1/s3、本轮 pool 只含 s1 → `next_exploration_seed` 返回 `s3`；s3 也探索后返回 `None`。
+
+### D. `sources.poll_source` 空路径吞掉进程 CWD
+
+`Path(src.get("path", ""))` 在 path 缺失时得到 `Path("")`，而 `Path("")` 就是 `Path(".")`、`Path(".").is_dir()` 为 `True`。于是一个没配 path 的 inbox 源会 glob **当前工作目录**的所有 `*.md`，把仓库自己的 README/CLAUDE.md 当成问题简报入队，inbox 类还会把它们搬进 `./done/`。
+
+- 实测复现（修复前）：空 path 的 inbox 源入队了 CWD 下的 `README` 与 `CLAUDE`。
+- 修法：非 manual 源的 path 为空/空白时直接返回 `[]`——路径缺失是源配置错误，不是「我恰好站在哪个目录」。
+
+### E. 标准化：29 个 SKILL.md 全部对齐 agentskills.io 开放标准
+
+- 根 `SKILL.md` 的 `description` 从 2,116 字符压到 553 字符（规范硬上限 1,024），非标顶层字段迁入 `metadata:`。
+- 28 个子技能统一为 `name` / `description` / `license` / `metadata: {version, type, role, ...}`。
+- 新增 `scripts/skills_tool.py`（纯 stdlib）：多 Skill 扁平发现目录同步 + 单/多 Skill 自包含导出（`--profile agentskills|portable-md`，后者产出零脚本围栏、零越界链接、带 `SHA256SUMS` 的沙箱可移植包）。
+- `ci_check.py` 新增第 7 项硬检 `skills-standard`，frontmatter 违规 / 发现目录漏同步 / CLI 漏转发直接阻断 CI。
+- `bin/sciforge.js` 补齐 7 个此前断转的子命令（`cache`/`proxy`/`memory`/`ledger`/`evolution-gains`/`fork`/`sota`）并新增 `skills` 命令，`--help` 版本改从 `package.json` 动态读取。
+
+### 验证
+
+- `pytest tests/`：**1,218 passed, 0 failed**（新增 `tests/test_p0_security_fixes_181.py` 23 项，全部对抗性）。
+- `scripts/ci_check.py`：`environment` / `markdown-links` / `version-consistency` / `node-count` / `skills-standard` / `plotting-module` / `test-suite` 七项 PASS。
+- 每个修复的旧行为均在修复前于本机实测复现，测试钉在实测到的缺陷上，不是恒过装饰。
+- 未改动任何 run 工件（`runs/` 下的 1.8.0 是运行证据，不是版本声明），CHANGELOG 历史条目按原样保留。
+
 ## [1.8.0] - 2026-11-13 定版：真实运行驱动的加固 + 评审真异构 + 生产账本
 
 > 版本主题：**用一道真实 benchmark 题（ARC-Bench S01）把流水线跑穿，让真实数据/真实布局/真实执行顺序暴露纸面分析发现不了的缺陷，逐一修到根因；把"审计零副作用"提升为全局不变量；把评审面板从"同模型三次采样"接成真异构；并让"稳定产出"第一次可核验**。按 VERSIONING §2.3，新增引用切题性门 / `ledger` CLI / 评审异构 opt-in / 全局证据护栏属新链路 + 行为改变，故从 1.7.4 补丁号收为次版本 1.8.0。**基线 744 → 835 测试全绿，ci_check PASS，security_scan --self-test 26/26**；每阶段均在干净 clone 复验。承接 [1.7.4] 的信任根加固，本轮全部改动带回归测试与真实运行实测背书。

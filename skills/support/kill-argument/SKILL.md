@@ -1,9 +1,11 @@
 ---
 name: kill-argument
-version: 1.8.0
 description: "Adversarial attack-defense self-review: write the single strongest 200-word rejection, then defend point-by-point and surface load-bearing unresolved issues. Phase 14 sub-step. Invoke after stable score, before submission/rebuttal."
-type: reference-skill
-role: adversarial-attack-defense-reviewer
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: reference-skill
+  role: adversarial-attack-defense-reviewer
 ---
 
 # Kill Argument Exercise: Single-Agent Adversarial Attack-Defense Self-Review

@@ -1,9 +1,11 @@
 ---
 name: adversarial-falsification
-version: 1.8.0
 description: "Stress-test an idea's hypotheses with domain-specific failure modes + Ouroboros basic integration (D dim). Phase 2.5 (MANDATORY). Invoke after idea-discovery, before the human checkpoint."
-type: support-skill
-role: idea-falsification-auditor
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: support-skill
+  role: idea-falsification-auditor
 ---
 
 # Adversarial Falsification (SciForge-OSS — Idea Stress Test)

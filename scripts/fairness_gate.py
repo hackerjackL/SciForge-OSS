@@ -638,8 +638,9 @@ def load_comparisons(ws: Path) -> list[dict]:
 
 def check_comparison(c: dict, min_seeds: int = MIN_SEEDS) -> dict:
     problems = []
-    if c.get("seed_count", 0) < min_seeds:
-        problems.append(f"seed_count {c.get('seed_count', 0)} < {min_seeds}")
+    seed_count = _int_seed(c.get("seed_count")) or 0
+    if seed_count < min_seeds:
+        problems.append(f"seed_count {seed_count} < {min_seeds}")
     if not c.get("mean_std_reported"):
         problems.append("mean±std not reported")
     if not c.get("effect_size_reported"):
@@ -743,7 +744,8 @@ def main(argv=None) -> int:
     if not comps:
         print("fairness_gate: no FAIRNESS_LEDGER.json / methods/comparisons/*.json — SKIP")
         return 3
-    min_seeds = args.min_seeds or EFFORT_MIN.get(os.environ.get("SCIFORGE_EFFORT", "lite"), MIN_SEEDS)
+    min_seeds = args.min_seeds if args.min_seeds is not None else EFFORT_MIN.get(
+        os.environ.get("SCIFORGE_EFFORT", "balanced"), MIN_SEEDS)
     ev = Evidence(ws, evidence_root=meta.get("evidence_root"))
     scope = ev.scope()
     ledger_unit = str(meta.get("budget_unit") or "")
@@ -761,7 +763,7 @@ def main(argv=None) -> int:
         "gate": "experiment-fairness", "version": "v1.7.3-cv",
         "verdict": verdict,
         "checks": {
-            "compute_budget_parity": "FAIL" if any("budget asymmetry" in p for r in results for p in r["problems"]) else "PASS",
+            "compute_budget_parity": "FAIL" if any("compute budget asymmetry" in p for r in results for p in r["problems"]) else "PASS",
             "data_split_lock": "FAIL" if any("split not locked" in p for r in results for p in r["problems"]) else "PASS",
             "seed_policy": "FAIL" if any("seed_count" in p for r in results for p in r["problems"]) else "PASS",
             "hparam_budget_parity": "FAIL" if any("hparam" in p for r in results for p in r["problems"]) else "PASS",
@@ -770,15 +772,14 @@ def main(argv=None) -> int:
         },
         "comparisons": [{
             "table_id": r["table_id"],
-            "methods": next((c.get("methods", []) for c in comps if c.get("table_id") == r["table_id"]), []),
-            "seed_count": next((c.get("seed_count", 0) for c in comps if c.get("table_id") == r["table_id"]), 0),
+            "methods": c.get("methods", []),
+            "seed_count": _int_seed(c.get("seed_count")) or 0,
             "mean_std_reported": not any("mean±std" in p for p in r["problems"]),
             "effect_size_reported": not any("effect size" in p for p in r["problems"]),
             "ci_reported": not any("confidence intervals" in p for p in r["problems"]),
-            "multiple_comparison_control": next((c.get("multiple_comparison_control", "none")
-                                                 for c in comps if c.get("table_id") == r["table_id"]), "none"),
+            "multiple_comparison_control": c.get("multiple_comparison_control", "none"),
             "crossvalidation": cv_doc,
-        } for r, cv_doc in zip(results, cvs)],
+        } for c, r, cv_doc in zip(comps, results, cvs)],
         "evidence_crossvalidation": {
             "scope": scope,
             "verdict": cv,

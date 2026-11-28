@@ -93,9 +93,9 @@ def check(ws: Path, manifest: dict) -> dict:
     allowed = _allowed_roots(manifest)
     forbidden = set((manifest.get("always_forbidden") or {}).get("roots", []))
     local = _local_roots(ws)
-    targets = sorted({p for pat in ("src", "figures")
-                      for p in (ws / pat).rglob("*.py")} if (ws / "src").is_dir()
-                     or (ws / "figures").is_dir() else [])
+    targets = sorted({p for pat in ("src", "figures", "experiments")
+                      if (ws / pat).is_dir()
+                      for p in (ws / pat).rglob("*.py")})
     violations = []
     scanned = 0
     for f in targets:
@@ -128,13 +128,13 @@ def main(argv=None) -> int:
     res = check(args.workspace, manifest)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 2 if res["violations"] else 0
     if res["violations"]:
-        if not args.json:
-            for v in res["violations"]:
-                print(f"dep_gate: FAIL — {v['file']}:{v['line']} import {v['import']} — {v['why']}")
+        for v in res["violations"]:
+            print(f"dep_gate: FAIL — {v['file']}:{v['line']} import {v['import']} — {v['why']}")
         return 2
     if res["scanned"] == 0:
-        print("dep_gate: SKIP (no agent-authored python under src/ or figures/)")
+        print("dep_gate: SKIP (no agent-authored python under src/, figures/, or experiments/)")
     else:
         print(f"dep_gate: PASS ({res['scanned']} file(s), all imports declared)")
     return 0

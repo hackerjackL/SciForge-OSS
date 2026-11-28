@@ -1,9 +1,11 @@
 ---
 name: invariant-check
-version: 1.8.0
 description: "Verify INV-G1 problem-anchor freeze (Q-id referenced in every downstream artifact). Phase 9. Invoke before result-to-claim to ensure the question hasn't drifted."
-type: reference-skill
-role: phase-boundary-verifier
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: reference-skill
+  role: phase-boundary-verifier
 ---
 
 # Invariant Check (Phase-Boundary Verifier) — SciForge-OSS

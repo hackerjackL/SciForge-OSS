@@ -1,9 +1,11 @@
 ---
 name: theory-derivation
-version: 1.8.0
 description: "SymPy symbolic derivation with step-by-step machine verification; theory-only path uses engine=manual. Phase 6. Invoke after method-registry to derive and verify the theoretical result."
-type: support-skill
-role: theory-builder-and-symbolic-verifier
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: support-skill
+  role: theory-builder-and-symbolic-verifier
 ---
 
 # Theory Derivation (SciForge-OSS — Merged formula-derivation + theory-derivation)

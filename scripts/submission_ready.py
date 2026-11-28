@@ -429,10 +429,13 @@ def check(ws: Path, *, offline: bool = False, doi_db=None,
     tex = _tex_text(ws).lower()
 
     def _abstract(body: str) -> str:
-        """Longest Abstract..(Introduction|Keywords) candidate — the word
-        'abstract' also appears in TOC/metadata lines, and a non-greedy first
-        match can stop at a nearby 'keywords' (measured: 25 words on a
-        222-word abstract)."""
+        """Prefer explicit \\begin{abstract}...\\end{abstract}; fall back to the
+        longest Abstract..(Introduction|Keywords) span for plain-text extracts."""
+        env = re.search(r"\\begin\{abstract\}(.+?)\\end\{abstract\}", body, re.S)
+        if env:
+            txt = re.sub(r"\\[a-z]+\*?(?:\[[^\]]*\])?", " ", env.group(1))
+            txt = re.sub(r"[{}~]", " ", txt)
+            return re.sub(r"\s+", " ", txt).strip()
         cands = [re.sub(r"\s+", " ", m.group(1)).strip()
                  for m in re.finditer(r"abstract(.{100,3000}?)(?:introduction|keywords)",
                                       body, re.S)]
@@ -472,7 +475,9 @@ def check(ws: Path, *, offline: bool = False, doi_db=None,
     kinds = set()
     for spec in (ws / "figures").rglob("spec.recipe.json") if (ws / "figures").is_dir() else []:
         try:
-            kinds.add(json.loads(spec.read_text()).get("recipe"))
+            k = json.loads(spec.read_text()).get("recipe")
+            if k:
+                kinds.add(k)
         except Exception:
             continue
     if len(kinds) < 3:

@@ -46,34 +46,29 @@ Each skill declares its own default in its Configuration section, but the **cano
 
 | Skill | lite | balanced | max | beast | Notes |
 |---|---|---|---|---|---|
-| `/auto-review-loop` | 2 | 4 | 6 | 8+ (until converged) | Positive threshold: score ≥6/10 or verdict contains accept/sufficient/ready |
-| `/auto-review-loop` (econ variant, `REVIEWER_PROMPT_VARIANT=senior-econ-editor`) | 3 | 5 | 6 | 8+ | Economics review is longer; +1 round vs default |
-| `/auto-paper-improvement-loop` | 1 | 2 | 3 | 5 | |
-| `/research-refine` | 3 | 5 | 7 | 10+ | |
-| `/research-refine-pipeline` | 3 | 5 | 7 | 10+ | Idea-confirmed gate at Phase 0 (Problem Anchor freeze) |
+| `/auto-review-loop` | 2 | 4 | 6 | 8+ (until converged) | Positive threshold: score ≥6/10 (rebuttal triggered if <8 under S2 protocol) |
+| `/idea-discovery` | 2 | 4 | 6 | 8 | MCTS rounds; bounded by `effort-contract.md` |
+| `/auto-pipeline` | 1 | 2 | 3 | 3 | Phase-internal fallback cap (3 rounds hard max; BA shared cap = 2) |
 
-**Override**: user may pass `— max-rounds: N` to cap any of these. Skills must respect the cap.
+**Override**: user may pass `— max-rounds: N` to cap any of these (never exceeding hard fallback caps). Skills must respect the cap.
 
-### `REVIEWER_PROMPT_VARIANT` — discipline-specific reviewer persona
+### `REVIEWER_PROMPT_VARIANT` — reviewer persona (OSS discipline-agnostic)
+
+SciForge-OSS is discipline-agnostic by design: there are no per-discipline reviewer branches (`senior-econ-editor` / `senior-physics-editor` exist only in legacy main SciForge). OSS uses one universal persona unconditionally:
 
 | Value | When to use | Defined in |
 |---|---|---|
-| `default-ml` (DEFAULT) | ML/AI papers, NeurIPS/ICML/ICLR/CVPR/ACL | `/auto-review-loop/SKILL.md` Prompt Template |
-| `senior-econ-editor` | Economics papers, AER/QJE/JPE/Econometrica/RES/JFE/JF | `/auto-review-loop/SKILL.md` (econ variant injection) |
-| `senior-physics-editor` | Physics papers, Nature Photonics/PRL/Optica | `/auto-review-loop/SKILL.md` (Active — used by auto-review-loop, PNV chain + Nature Physics/PRL/Optica review standards) |
-| `general-cross-discipline` (reserved) | Interdisciplinary / Pipeline D | `/idea-discovery/SKILL.md` (default fallback) |
-
-**`/auto-review-loop` MUST honor this knob.** When the caller passes `— reviewer-prompt-variant: senior-econ-editor`, the loop replaces its default ML reviewer prompt with the econ variant verbatim. The variant defines: editorial framework (AIM chain / 14-class rejection ledger for econ; PNV chain for physics), files the reviewer must read first, scoring rubric, brutally-honest enforcement areas.
+| `senior-reviewer-agnostic` (DEFAULT & ONLY OSS PERSONA) | All domains — adapts rubric focus from `refine-logs/domain-signature.json` | `/auto-review-loop/SKILL.md` + `kernel/sciforge/review.py` |
 
 ### `HUMAN_CHECKPOINT` — pause-at-phase-boundary gate
 
 | Value | Behavior |
 |---|---|
-| `false` (DEFAULT) | Fully autonomous; pause only on hard gate failure |
+| `false` (DEFAULT for non-mandatory phases) | Autonomous except for the 2 non-negotiable forced checkpoints (Phase 3→4 idea pick, Phase 5→6 method approval) and default-on KILL checkpoint |
 | `true` | Pause at every phase boundary for user approval |
 | `phase-list` (e.g., `2,4,8`) | Pause only at listed phases |
 
-**Applies to**: pipeline orchestrators (`/idea-discovery`, `/paper-writing`). Sub-skills inherit the value from the orchestrator via `AGENT_DOC.md`.
+**Applies to**: `/auto-pipeline` (and inherited by sub-skills via `.sciforge/RUNSTATE.json`).
 
 ### `AUTO_PROCEED` — auto-continue between phases (within a skill)
 
@@ -91,16 +86,16 @@ Each skill declares its own default in its Configuration section, but the **cano
 | `true` (DEFAULT) | After writing the audit/report markdown, render a readable HTML view of the report |
 | `false` | Skip HTML rendering; markdown + JSON are canonical |
 
-**Applies to**: all audit skills (`/result-to-claim`, `/citation-audit`, `/logic-verification`, `/kill-argument`, `/leakage-audit`), `/auto-review-loop`. Read from `AGENT_DOC.md` if set; otherwise default `true`.
+**Applies to**: all audit skills (`/result-to-claim`, `/citation-audit`, `/logic-verification`, `/kill-argument`, `/leakage-audit`), `/auto-review-loop`. Read from `.sciforge/RUNSTATE.json` if set; otherwise default `true`.
 
 **Non-blocking**: HTML render failure (helper missing, reviewer unavailable) MUST NOT block the parent skill. The JSON + MD verdict files are canonical; HTML is convenience.
 
-### `DATA_SOURCE` — real vs synthetic data flag (economics)
+### `DATA_SOURCE` — real vs synthetic data provenance flag (universal)
 
 | Value | Behavior |
 |---|---|
-| `real` (DEFAULT) | Downstream may use "empirical evidence", "policy implications", "welfare analysis" language |
-| `synthetic` | Downstream MUST use "simulation suggests", "numerical analysis indicates" language; MUST NOT claim "empirical evidence" or "policy implications" |
+| `real` (DEFAULT) | Downstream may report empirical findings grounded in measured real datasets |
+| `synthetic` | Downstream MUST use "simulation suggests" / "numerical analysis indicates" language; MUST NOT claim real-world empirical validation |
 
 **Emitted by**: `/universal-retrieval` at source (mandatory — provenance signal at acquisition time); also re-emitted by `/experiment-execution`.
 
@@ -108,32 +103,11 @@ Each skill declares its own default in its Configuration section, but the **cano
 
 ### `TARGET_VENUE` — journal/conference target
 
-| Family | Examples | Page limit (main body) |
-|---|---|---|
-| ML conferences | ICLR, NeurIPS, ICML, CVPR, ACL, AAAI | 8-9 pages (refs/appx NOT counted) |
-| IEEE journals | IEEE Transactions, Letters | 12-14 pages ALL (refs counted) |
-| IEEE conferences | ICC, GLOBECOM, INFOCOM, ICASSP | 5-8 pages ALL (refs counted) |
-| Elsevier | AI, Pattern Recognition, KBS | variable |
-| Finance Top-3 | JFE, JF, RFS | 12-14 pages (refs NOT counted) |
-| Economics Top-5 | AER, QJE, JPE, Econometrica, RES | 30-40 pages (refs NOT counted) |
-| NBER Working Papers | NBER WP | 30-40 pages (refs NOT counted) |
-
-**Affects**: citation format (`elsarticle-num.bst` numeric for CS/ML/physics/engineering; `elsarticle-harv.bst` author-year for economics/finance), section structure (economics = institutional background + theoretical framework + robustness + welfare), mandatory sections (economics = Mechanism + Welfare). All venues use `elsarticle` as the unified document class.
-
-### `SUB_DISCIPLINE` (economics only) — sub-discipline within economics
-
-| Value | Default venue | Methodology class |
-|---|---|---|
-| `applied-micro` (DEFAULT) | AER/QJE/JPE | Applied Micro (Empirical) |
-| `macro` | JME / AEJ Macro | Macro / Structural |
-| `finance` | JFE / JF / RFS | Empirical Finance |
-| `econometric-theory` | Econometrica | Econometric Theory |
-| `experimental` | AER / AEJ Applied | Experimental Economics |
-| `structural-io` | AER / JPE / RAND | Structural IO |
+All SciForge-OSS papers compile through the single unified `elsarticle` LaTeX template (`venue-profiles.md`). `TARGET_VENUE` optionally informs page budget and citation style (`elsarticle-num.bst` numeric vs `elsarticle-harv.bst` author-year) without branching the pipeline.
 
 ### `MAX_RETRIES` — phase-level retry cap for stagnation detection
 
-The `quality-gate` Phase 1 (Stagnation Detection) reads `RETRY_COUNTERS` from `AGENT_DOC.md` and compares per-phase retry counts against `MAX_RETRIES`. When a phase exceeds `MAX_RETRIES`, the quality gate triggers stagnation and recommends abandon + human review.
+The `quality-gate` Phase 1 (Stagnation Detection) reads retry counters from `.sciforge/RUNSTATE.json` (or `.sciforge/events.ndjson` in kernel mode) and compares per-phase retry counts against `MAX_RETRIES`. When a phase exceeds `MAX_RETRIES`, the quality gate triggers stagnation and recommends abandon + human review.
 
 | Phase | Default MAX_RETRIES | Notes |
 |-------|---------------------|-------|
@@ -169,7 +143,7 @@ Each skill's Configuration section declares only **skill-specific overrides** an
 ## Configuration
 
 - **EFFORT** = `balanced` — see [Skill Config](../shared-references/skill-config.md) for the 4 levels and derived knobs
-- **MAX_ROUNDS** = 4 (default); 6 when `REVIEWER_PROMPT_VARIANT=senior-econ-editor`; see Skill Config for full table
+- **MAX_ROUNDS** = 4 (default); see Skill Config for full table
 - **Skill-specific knob** — [description unique to this skill]
 ```
 
@@ -181,7 +155,7 @@ Every skill should print its active knob configuration at the start of its work,
 
 ```
 effort: max — papers=25, ideas=16, rounds=6 | reviewer reasoning: maximum (always)
-assurance: submission | reviewer-prompt-variant: senior-econ-editor
+assurance: submission | reviewer-prompt-variant: senior-reviewer-agnostic
 ```
 
 ## See Also

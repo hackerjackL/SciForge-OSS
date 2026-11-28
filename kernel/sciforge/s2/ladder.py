@@ -20,6 +20,7 @@ engineer cap, or when the full-set improvement is not strict.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -66,7 +67,17 @@ def decide(baseline: float, candidate: float, direction: str = "maximize",
     return "BAD"
 
 
-def validate(doc: dict) -> list[str]:
+def _finite_float(val) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def validate(doc: dict, *, require_promoted: bool = False) -> list[str]:
     """Structural + semantic problems in an S2_LADDER document (empty = OK)."""
     problems: list[str] = []
     if not isinstance(doc, dict):
@@ -74,10 +85,10 @@ def validate(doc: dict) -> list[str]:
     if doc.get("schema_version") not in (None, SCHEMA_VERSION):
         problems.append(f"unknown schema_version {doc.get('schema_version')!r}")
 
-    subset = doc.get("subset") or {}
-    fullset = doc.get("fullset") or {}
-    critic = doc.get("critic") or {}
-    metric = doc.get("metric") or {}
+    subset = doc.get("subset") if isinstance(doc.get("subset"), dict) else {}
+    fullset = doc.get("fullset") if isinstance(doc.get("fullset"), dict) else {}
+    critic = doc.get("critic") if isinstance(doc.get("critic"), dict) else {}
+    metric = doc.get("metric") if isinstance(doc.get("metric"), dict) else {}
 
     if not subset:
         problems.append("subset stage missing (baseline reproduction never ran)")
@@ -87,8 +98,12 @@ def validate(doc: dict) -> list[str]:
     state = critic.get("state")
     if state not in STATES:
         problems.append(f"critic.state must be one of {STATES}, got {state!r}")
+    elif require_promoted and state != "GOOD":
+        problems.append(
+            f"critic.state={state!r} cannot promote past phase 6c "
+            "(only GOOD with full-set verification may pass)")
     rounds = critic.get("engineer_rounds")
-    if not isinstance(rounds, int) or rounds < 0:
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 0:
         problems.append("critic.engineer_rounds must be a non-negative integer")
     elif rounds > MAX_ENGINEER_ROUNDS:
         problems.append(
@@ -99,15 +114,17 @@ def validate(doc: dict) -> list[str]:
     if direction not in ("maximize", "minimize"):
         problems.append(f"metric.direction must be maximize|minimize, got {direction!r}")
 
-    fv = (fullset.get("candidate") or {}).get("value")
-    bv = (fullset.get("baseline") or {}).get("value")
+    cand_obj = fullset.get("candidate") if isinstance(fullset.get("candidate"), dict) else {}
+    base_obj = fullset.get("baseline") if isinstance(fullset.get("baseline"), dict) else {}
+    fv = _finite_float(cand_obj.get("value"))
+    bv = _finite_float(base_obj.get("value"))
 
     if state == "GOOD":
         # the load-bearing claim: GOOD is only earned on the FULL set
         if fv is None or bv is None:
             problems.append("critic=GOOD but fullset baseline/candidate values missing "
-                            "(promotion without full-set evidence)")
-        elif not is_improvement(bv, fv, direction):
+                            "or non-numeric (promotion without full-set evidence)")
+        elif direction in ("maximize", "minimize") and not is_improvement(bv, fv, direction):
             problems.append(
                 f"critic=GOOD but fullset candidate {fv} does not strictly beat "
                 f"baseline {bv} (direction={direction})")
@@ -116,12 +133,16 @@ def validate(doc: dict) -> list[str]:
 
     # arithmetic honesty: stated relative gain must match the full-set numbers
     stated = doc.get("relative_gain_pct")
-    if stated is not None and fv is not None and bv is not None:
-        expected = relative_gain(bv, fv, direction)
-        if abs(expected - float(stated)) > GAIN_TOLERANCE_PCT:
-            problems.append(
-                f"relative_gain_pct stated {stated} != recomputed {round(expected, 4)} "
-                f"(arithmetic inconsistency — reward-hacking class)")
+    if stated is not None and fv is not None and bv is not None and direction in ("maximize", "minimize"):
+        stated_f = _finite_float(stated)
+        if stated_f is None:
+            problems.append(f"relative_gain_pct is not a finite number: {stated!r}")
+        else:
+            expected = relative_gain(bv, fv, direction)
+            if abs(expected - stated_f) > GAIN_TOLERANCE_PCT:
+                problems.append(
+                    f"relative_gain_pct stated {stated} != recomputed {round(expected, 4)} "
+                    f"(arithmetic inconsistency — reward-hacking class)")
     if not (doc.get("problem_id") or doc.get("run_id")):
         problems.append("problem_id/run_id missing (INV-G1 anchor required)")
     return problems
@@ -173,5 +194,5 @@ def evaluate(ws: Path) -> tuple[str, dict | None, list[str]]:
         return "SKIP", None, ["no experiment stage reached (ladder not applicable)"]
     if doc.pop("_unreadable", None):
         return "FAIL", None, ["S2_LADDER.json is not valid JSON"]
-    problems = validate(doc)
+    problems = validate(doc, require_promoted=True)
     return ("FAIL" if problems else "PASS"), doc, problems

@@ -70,7 +70,11 @@ def skill_scopes() -> dict:
 
 
 def _skill_frontmatter(rel: str) -> dict:
-    """name/version/role/description from a skill's frontmatter ({} if absent)."""
+    """name/version/role/description from a skill's frontmatter ({} if absent).
+
+    Supports both the agentskills.io standard layout (version/role/type nested
+    under ``metadata:``) and legacy flat top-level keys.
+    """
     try:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -79,14 +83,29 @@ def _skill_frontmatter(rel: str) -> dict:
     if not m:
         return {}
     meta: dict[str, str] = {}
+    in_metadata = False
     for line in m.group(1).splitlines():
-        if ":" not in line:
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        key, value = line.split(":", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key in _META_KEYS and value:
-            meta[key] = value
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            in_metadata = False
+            if ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key == "metadata" and not value:
+                in_metadata = True
+                continue
+            if key in _META_KEYS and value:
+                meta[key] = value
+        elif in_metadata and ":" in line:
+            key, value = line.split(":", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key in _META_KEYS and value and key not in meta:
+                meta[key] = value
     return meta
 
 
@@ -177,7 +196,9 @@ def build(ws: Path, phase: dict, budget: dict, inputs_hint: dict | None = None) 
     lines += [
         "",
         "## Required outputs (machine-checked at boundary)",
-        json.dumps({"produces": phase.get("produces", []), "gate": phase.get("gate")},
+        json.dumps({"produces": phase.get("produces", []),
+                    "gate": phase.get("gate"),
+                    "gates": phase.get("gates")},
                    indent=2),
         "",
         "## Hard constraints (re-injected verbatim — obey ALL, they are gate-checked)",

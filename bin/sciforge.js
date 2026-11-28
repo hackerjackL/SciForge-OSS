@@ -11,6 +11,10 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(__dirname, "..");
+const PKG_VERSION = (() => {
+  try { return JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")).version || "0.0.0"; }
+  catch { return "0.0.0"; }
+})();
 
 const TOOLS = [
   { cmd: "python3", min: "3.10", check: "python3 --version", install: "system (apt/conda)" },
@@ -43,13 +47,19 @@ function cmd_init(target) {
     }
   };
   copyTree("skills");
-  copyTree("scripts");  // v5.3: toolchain (plotting/validators/security scan) ships with the skills
+  copyTree("scripts");  // v5.3: toolchain (plotting/validators/security scan/skills_tool) ships with the skills
   copyTree("tests");    // v1.3.2: self-verification suite ships with the package
   copyTree("fixtures"); // v1.3.2: e2e fixture workspace (verdict contract pins)
   copyTree("kernel");   // v1.5.0: runtime kernel (control plane; needs Python >= 3.10)
   for (const f of ["AGENT_GUIDE.md", "SKILL.md", "README.md", "LICENSE", "VERSIONING.md", "CITATION.cff", "package.json"]) {
     const s = join(PKG_ROOT, f);
     if (existsSync(s)) copyFileSync(s, join(dst, f));
+  }
+  const py = findKernelPython();
+  if (py) {
+    try {
+      execSync(`"${py.path}" "${join(dst, "scripts", "skills_tool.py")}" --repo-root "${dst}" sync`, { stdio: "ignore" });
+    } catch {}
   }
   console.log(`[sciforge] initialized project skeleton at ${dst}`);
   console.log(`[sciforge] next: cd ${dst} && your-ai-agent (claude/codex/cursor/trae)`);
@@ -150,9 +160,21 @@ switch (sub) {
   case "tools-install": cmd_tools_install(); break;
   case "run": case "resume": case "status": case "step": case "approve":
   case "gate": case "doctor": case "dispatch": case "jobs": case "evolve": case "submit":
-  case "daily":
+  case "daily": case "cache": case "proxy": case "memory": case "ledger":
+  case "evolution-gains": case "fork": case "sota":
     cmd_run([sub, ...rest]);
     break;
+  case "skills": {
+    const py = findKernelPython();
+    if (!py) { console.error("[sciforge] skills tool requires Python >= 3.10"); process.exit(1); }
+    const args = rest.length ? rest : ["--help"];
+    const script = join(PKG_ROOT, "scripts", "skills_tool.py");
+    const cmd = `"${py.path}" "${script}" ${args.map((a) => `"${String(a).replaceAll('"', '\\"')}"`).join(" ")}`;
+    try {
+      execSync(cmd, { stdio: "inherit", cwd: process.cwd() });
+    } catch (e) { process.exit(e.status ?? 1); }
+    break;
+  }
   case "serve":
     cmd_run([sub, ...rest], false);
     break;
@@ -169,9 +191,13 @@ switch (sub) {
     break;
   }
   case "--help": case "-h": case undefined:
-    console.log("SciForge — AI for Scientist Anything (skill library + runtime kernel, v1.5.0)\n");
-    console.log("Usage (skill-only mode — read in any Markdown-capable agent):");
-    console.log("  /auto-pipeline \"your scientific problem\"   (inside claude/codex/cursor/trae)");
+    console.log(`SciForge — AI for Scientist Anything (skill library + runtime kernel, v${PKG_VERSION})\n`);
+    console.log("Usage (skill-only mode — read in any Agent Skills / Markdown-capable host):");
+    console.log("  /auto-pipeline \"your scientific problem\"   (inside claude/codex/cursor/antigravity)");
+    console.log("\nUsage (standard Agent Skills management — agentskills.io):");
+    console.log("  sciforge skills check                         # validate all SKILL.md + discovery sync");
+    console.log("  sciforge skills sync                          # sync flat .agents/skills & .atomcode/skills");
+    console.log("  sciforge skills export --out DIR [--skill NAME ...] [--profile agentskills|portable-md]");
     console.log("\nUsage (runtime kernel — headless CLI, needs Python >= 3.10):");
     console.log("  sciforge run --workspace DIR --problem \"...\" [--effort lite|balanced|max|beast] [--host auto|claude|codex|manual] [--loop] [--test-mode] [--human-skip]");
     console.log("  sciforge resume --workspace DIR [--loop]      # replay events, continue crashed run");
@@ -181,7 +207,12 @@ switch (sub) {
     console.log("  sciforge gate --workspace DIR verdicts|wrapup|figures");
     console.log("  sciforge dispatch --workspace DIR --script s.py [--group g] [--seed 3]");
     console.log("  sciforge jobs --workspace DIR --group g");
+    console.log("  sciforge memory build|query [TEXT] [--semantic]");
+    console.log("  sciforge sota status|next|record --workspace DIR [-k N]");
+    console.log("  sciforge fork --workspace DIR --node n001 --out DIR2");
+    console.log("  sciforge ledger build|show [--archive DIR] [--json]");
     console.log("  sciforge evolve --workspace DIR --proposes p.json [--budget 8] [--algorithm puct|openevolve]");
+    console.log("  sciforge evolution-gains [build|show] --workspace DIR");
     console.log("  sciforge submit --workspace DIR evo_<id>       # human-authorized skill patch merge");
     console.log("  sciforge daily --workspace DIR");
     console.log("  sciforge doctor · sciforge cache|proxy · sciforge selftest");

@@ -83,7 +83,9 @@ def evaluate(ws: Path) -> dict | None:
     else:
         assumptions = fp.get("assumptions") or []
         scored = [a for a in assumptions
-                  if isinstance(a, dict) and isinstance(a.get("reasonability"), (int, float))]
+                  if isinstance(a, dict)
+                  and isinstance(a.get("reasonability"), (int, float))
+                  and not isinstance(a.get("reasonability"), bool)]
         if assumptions and len(scored) == len(assumptions):
             weak = [a for a in scored if a["reasonability"] < 5]
             gates["g3_assumptions"] = (len(weak) == 0 or "WARN", len(scored))
@@ -132,7 +134,7 @@ def evaluate(ws: Path) -> dict | None:
     ratio = passed / total
     if ratio >= 0.99:
         verdict = "GROUNDED"
-    elif passed >= total - 1:
+    elif passed > 0 and total >= 2 and passed >= total - 1:
         verdict = "MOSTLY_GROUNDED"
     elif passed >= 3:
         verdict = "WEAKLY_GROUNDED"

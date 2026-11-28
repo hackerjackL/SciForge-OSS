@@ -196,7 +196,10 @@ def verify_anchors(ws: Path) -> list[str]:
             continue
         for rel, sha in (n.get("outputs_sha") or {}).items():
             f = Path(ws) / rel
-            if f.exists() and _sha_dir_or_file(f) != sha:
+            if not f.exists():
+                problems.append(f"claim {a.get('claim_id')}: output {rel} "
+                                f"missing on disk (anchored evidence deleted)")
+            elif _sha_dir_or_file(f) != sha:
                 problems.append(f"claim {a.get('claim_id')}: output {rel} "
                                 f"drifted from node hash (result changed after "
                                 f"the claim was anchored)")
@@ -237,7 +240,10 @@ def fork(ws: Path, node_id: str, out: Path) -> dict:
         if src.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             import shutil
-            shutil.copy2(src, dst)
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
             copied.append(f"src/{rel}")
     (out / ".sciforge").mkdir(parents=True, exist_ok=True)
     (out / ".sciforge" / "RUNSTATE.json").write_text(json.dumps({

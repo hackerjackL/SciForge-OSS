@@ -134,7 +134,7 @@ def _detect_mode(ws: Path) -> str:
 # host agent writing RUNSTATE by hand, so the cursor can lag the real work.
 _EVIDENCE_PROBES = (
     ("6",    (".sciforge/verdicts/VERIFICATION_ROUTING.json",)),
-    ("6b",   ("experiments/toy/RESULT.json",)),
+    ("6b",   ("experiments/toy/RESULT.json", "experiments/toy/*/RESULT.json")),
     ("6c",   ("experiments/full/group_*/RESULT.json", "experiments/full/RESULT.json")),
     ("10",   ("results.json", "results/metrics.json")),
     ("11",   ("figures/*/output.pdf",)),
@@ -225,11 +225,14 @@ def _result(name: str, phase: str, status: str, reason: str, detail: str = "",
             "reason_code": reason, "detail": _clip(detail), "duration_s": round(duration, 3)}
 
 
+_SKIP_OUT_RE = re.compile(r"(?:^|\n)\s*(?:[\w.-]+[\s:]+)?SKIP\b")
+
+
 def _exit_status(rc: int, out: str) -> str:
     if rc == -9 or rc == -1:
         return "ERROR"
     if rc == 0:
-        return "SKIP" if "SKIP" in out else "PASS"
+        return "SKIP" if _SKIP_OUT_RE.search(out or "") else "PASS"
     return "FAIL"
 
 
@@ -447,7 +450,26 @@ def gate_integrity_monitor(ws: Path, opts) -> dict:
 
 
 def gate_smoke_gate(ws: Path, opts) -> dict:
-    rc, out, dur = _run("smoke_gate.py", [str(ws)], opts.timeout)
+    rc, out, dur = _run("smoke_gate.py", [str(ws), "--json"], opts.timeout)
+    if rc in (-9, -1):
+        return _result("smoke_gate", "6c", "ERROR", "gate_unavailable", out, dur)
+    doc = _parse_json_tail(out)
+    if isinstance(doc, dict) and doc.get("verdict") in ("PASS", "WARN", "SKIP", "FAIL"):
+        v = doc["verdict"]
+        reasons = doc.get("reason_codes") or []
+        if v == "PASS":
+            return _result("smoke_gate", "6c", "PASS", "ok",
+                           f"{doc.get('executed', 0)} smoke slice(s) verified", dur)
+        if v == "SKIP":
+            return _result("smoke_gate", "6c", "SKIP",
+                           reasons[0] if reasons else "skipped_by_gate", out, dur)
+        if v == "WARN":
+            return _result("smoke_gate", "6c", "WARN",
+                           reasons[0] if reasons else "smoke_warning",
+                           ",".join(reasons) or out, dur)
+        return _result("smoke_gate", "6c", "FAIL",
+                       reasons[0] if reasons else "smoke_missing_or_failed",
+                       ",".join(reasons) or out, dur)
     return _std_result("smoke_gate", "6c", rc, out, dur, "smoke_missing_or_failed")
 
 
@@ -646,20 +668,28 @@ def _stale_figures(ws: Path, grace: float = 2.0) -> tuple[list[Path], float | No
 
 
 def gate_quality_gate(ws: Path, opts) -> dict:
-    """Phase 12 marker gate: the host must run /quality-gate and write the
-    verdict; a missing marker FAILs the boundary in the kernel."""
+    """Phase 12 marker gate: the host must run /quality-gate and write a
+    non-failing verdict; missing or FAIL/BLOCKED fails the boundary."""
     p = _find_verdict(ws, "QUALITY_GATE.json")
     if p is None:
         return _result("quality_gate", "12", "FAIL", "quality_gate_verdict_absent",
                        "QUALITY_GATE.json not found (host must run the quality-gate "
                        "skill and write the verdict)")
+    doc = _read_json(p)
+    if not isinstance(doc, dict):
+        return _result("quality_gate", "12", "FAIL", "quality_gate_unreadable",
+                       f"{p.relative_to(ws)} is not valid JSON")
+    v = str(doc.get("verdict") or doc.get("overall") or "PASS").upper()
+    if v in ("FAIL", "BLOCKED", "ERROR"):
+        return _result("quality_gate", "12", "FAIL", "quality_gate_verdict_fail",
+                       f"QUALITY_GATE.json verdict={v}")
     return _result("quality_gate", "12", "PASS", "ok", str(p.relative_to(ws)))
 
 
 def gate_compile_audit(ws: Path, opts) -> dict:
     """Phase 13 marker gate. Mirrors kernel/sciforge/gates.py::compile_audit:
-    PAPER_COMPILE.json required; compile warnings are hard only under
-    discipline=strict (balanced/lean disclose them)."""
+    PAPER_COMPILE.json required with non-failing verdict & zero_errors;
+    compile warnings are hard only under discipline=strict."""
     lv = _find_verdict(ws, "LEAKAGE_SCRUB.json")
     if lv is not None:
         doc = _read_json(lv) or {}
@@ -672,16 +702,24 @@ def gate_compile_audit(ws: Path, opts) -> dict:
         return _result("compile_audit", "13", "FAIL", "paper_compile_verdict_absent",
                        "PAPER_COMPILE.json not found (host must compile and write "
                        "the verdict)")
-    doc = _read_json(pc) or {}
+    doc = _read_json(pc)
+    if not isinstance(doc, dict):
+        return _result("compile_audit", "13", "FAIL", "paper_compile_unreadable",
+                       f"{pc.relative_to(ws)} is not valid JSON")
+    v = str(doc.get("verdict") or "PASS").upper()
+    if v in ("FAIL", "BLOCKED", "ERROR") or doc.get("zero_errors") is False:
+        return _result("compile_audit", "13", "FAIL", "compile_errors",
+                       f"PAPER_COMPILE.json verdict={v}, zero_errors={doc.get('zero_errors')!r}")
     try:
         warnings = int(doc.get("warnings") or 0)
     except (TypeError, ValueError):
         warnings = 0
+    has_warnings = bool(warnings) or (doc.get("zero_warnings") is False)
     flags = _runstate(ws).get("flags") or {}
     discipline = flags.get("discipline", "strict")
-    if warnings and discipline == "strict":
+    if has_warnings and discipline == "strict":
         return _result("compile_audit", "13", "FAIL", "compile_warnings_strict",
-                       f"{warnings} compile warning(s) under discipline=strict")
+                       f"compile warnings present (warnings={warnings}, zero_warnings={doc.get('zero_warnings')!r}) under discipline=strict")
     # The self-reported warning count certifies the compile that PAPER_COMPILE
     # describes, not the manuscript currently on disk. A run that regenerates
     # results/tables after compiling ships a PDF whose numbers contradict
@@ -735,12 +773,20 @@ def gate_compile_audit(ws: Path, opts) -> dict:
 
 
 def gate_citation_audit(ws: Path, opts) -> dict:
-    """Phase 15 marker gate: CITATION_AUDIT.json must exist."""
+    """Phase 15 marker gate: CITATION_AUDIT.json must exist with a non-failing verdict."""
     p = _find_verdict(ws, "CITATION_AUDIT.json")
     if p is None:
         return _result("citation_audit", "15", "FAIL", "citation_audit_verdict_absent",
                        "CITATION_AUDIT.json not found (host must run the "
                        "citation-audit skill and write the verdict)")
+    doc = _read_json(p)
+    if not isinstance(doc, dict):
+        return _result("citation_audit", "15", "FAIL", "citation_audit_unreadable",
+                       f"{p.relative_to(ws)} is not valid JSON")
+    v = str(doc.get("verdict") or "PASS").upper()
+    if v in ("FAIL", "BLOCKED", "ERROR"):
+        return _result("citation_audit", "15", "FAIL", "citation_audit_verdict_fail",
+                       f"CITATION_AUDIT.json verdict={v}")
     return _result("citation_audit", "15", "PASS", "ok", str(p.relative_to(ws)))
 
 
@@ -898,7 +944,8 @@ def gate_submission_ready(ws: Path, opts) -> dict:
             or _runstate(ws).get("status") == "completed"):
         return _result("submission_ready", "15.5", "SKIP", "pre_submission_workspace",
                        "paper/main.pdf absent and RUNSTATE not completed")
-    rc, out, dur = _run("submission_ready.py", [str(ws)], opts.timeout)
+    sub_args = [str(ws)] + (["--offline"] if getattr(opts, "offline", False) else [])
+    rc, out, dur = _run("submission_ready.py", sub_args, opts.timeout)
     if rc == 0:
         status, reason = "PASS", "ok"
     elif rc == 1:

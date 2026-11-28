@@ -1,7 +1,7 @@
 # SciForge-OSS — Claude Code Project Memory
 
 ## What this is
-Skill-driven research runtime (v1.8.0): Skill Library (pure Markdown, `skills/`) + Runtime Kernel (`kernel/`, Python ≥3.10 stdlib-only) + RSI evolution. Two modes:
+Skill-driven research runtime (v1.8.1): Skill Library (pure Markdown, `skills/`) + Runtime Kernel (`kernel/`, Python ≥3.10 stdlib-only) + RSI evolution. Two modes:
 - **Skill mode**: `/auto-pipeline "Q: ..."` — read `skills/orchestrator/auto-pipeline/SKILL.md`, execute the 26-node DAG in-conversation (pointer-load: load only declared references).
 - **Kernel mode**: `node bin/sciforge.js run --workspace ./runs/Q001 --problem "..." --host claude` — the kernel dispatches phase bundles to you and expects a final JSON verdict `{"verdict": "PASS|WARN|FAIL|BLOCKED|NOT_APPLICABLE|ERROR", "artifacts": [...], "notes": "..."}`.
 
@@ -22,12 +22,13 @@ Skill-driven research runtime (v1.8.0): Skill Library (pure Markdown, `skills/`)
 - Kernel: `kernel/sciforge/` (`pipeline.py` state machine, `evolve.py` PUCT+MAP-Elites, `review.py` cross-model panel)
 - Registered verdicts: `skills/shared-references/schemas/*.schema.json` (22 registered verdict schemas incl. FAIRNESS.json, plus RUNSTATE.schema.json)
 - v1.7.2 protocol layer: `kernel/sciforge/{nodes,rep,sources,sota,memory}.py` + `skills/shared-references/s2-protocol.md` §10 (node fork / claim anchors / REP / semantic memory / batch sota / sources)
-- Gates: `scripts/{validate_verdicts,security_scan,gap_gate,leakage_scan,fairness_gate,ci_check}.py`; Mode A batch entry: `scripts/gate_all.py`
+- Gates: `scripts/{validate_verdicts,security_scan,gap_gate,leakage_scan,fairness_gate,ci_check}.py`; Mode A batch entry: `scripts/gate_all.py`; Standard Agent Skills (`agentskills.io`) validator/sync/exporter: `scripts/skills_tool.py` (`sciforge skills check|sync|export`)
+- Flat multi-skill discovery roots (auto-synced via `sciforge skills sync`, CI-checked): `.agents/skills/` and `.atomcode/skills/` (all 28 sub-skills)
 - Reproduction: `REPRODUCE.md` · 30-item plan: `EVOLUTION_PLAN.md`
 
 ## Gotchas
 - Workspace `.sciforge/` dirs are gitignored (exception: `fixtures/e2e_minimal/.sciforge/`).
-- Version 1.8.0 is pinned across package.json + CITATION.cff + both READMEs + all 29 SKILL.md frontmatters (ci_check enforces the first four), and ci_check also requires every **topology-anchored** "26-node" prose claim to match the executable graph in `kernel/config/phasegraph.json` (`NODE_COUNT_ANCHOR_RE` must match the line; `runs/` is skipped). So a bare "26 节点" with no anchor word on its line is **not** checked — coverage is the live canonical docs, not every line that ever said 26.
+- Version 1.8.1 is pinned across package.json + CITATION.cff + both READMEs + all 29 SKILL.md frontmatters (ci_check enforces the first four), and ci_check also requires every **topology-anchored** "26-node" prose claim to match the executable graph in `kernel/config/phasegraph.json` (`NODE_COUNT_ANCHOR_RE` must match the line; `runs/` is skipped). So a bare "26 节点" with no anchor word on its line is **not** checked — coverage is the live canonical docs, not every line that ever said 26.
 - Kernel needs Python ≥3.10 (use `.venv/bin/python`); the system python3.9 cannot run it. If `.venv/bin/python` is a broken symlink (e.g. after removing the interpreter it pointed at), `scripts/ci_check.py`'s environment leg reports it with a fix command.
 - When the kernel dispatches to you (`claude -p`), respond with ONLY the JSON verdict object as your final message.
 - **`events.ndjson` is hash-chained (v1.7.4)**: every event carries `prev_hash` + `hash`. Editing or appending to it by hand breaks the chain, and `recover()` then refuses to rebuild the run (`paused_blocked`, `reason_code=event_log_integrity_broken`). Never hand-edit an event log, and never regenerate `fixtures/e2e_minimal/.sciforge/events.ndjson` by hand — drive the real `Kernel` with `host="mock"` and copy the output. Pre-v1.7.4 chainless logs are accepted as `legacy`.

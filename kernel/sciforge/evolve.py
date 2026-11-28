@@ -73,9 +73,38 @@ MUTABLE_ALLOW = ("skills/",)
 
 
 def editable(path: str) -> bool:
+    """Is `path` inside the one mutable surface?
+
+    Three tests, all required:
+      1. not a frozen path — `skills/shared-references/schemas/` is under
+         `skills/` yet must stay immutable;
+      2. a plain relative path — a prefix test alone cannot see `..`, so
+         `skills/../../kernel/sciforge/pipeline.py` would pass and then escape
+         the sandbox once joined with the root;
+      3. under the mutable prefix.
+    """
+    if not path or path.startswith(("/", "\\")) or ":" in path:
+        return False
+    parts = path.replace("\\", "/").split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
     if path.startswith(FROZEN_PREFIXES):
         return False
     return path.startswith(MUTABLE_ALLOW)
+
+
+def _resolve_within(root: Path, rel: str) -> Path | None:
+    """`root / rel` when it stays inside `root`, else None.
+
+    Defence in depth behind `editable()`: the caller may be given a checkout
+    that is not the repo, and a symlink inside the sandbox can still point out.
+    """
+    try:
+        cand = (root / rel).resolve()
+        cand.relative_to(root.resolve())
+    except (ValueError, OSError):
+        return None
+    return cand
 
 
 # ---------------- candidate model ----------------
@@ -207,7 +236,10 @@ def apply_patch(ws: Path, patch: Patch, *, checkout: Path | None = None) -> dict
         if not editable(p):
             rejected.append({"path": p, "reason": "frozen_path"})
             continue
-        f = root / p
+        f = _resolve_within(root, p)
+        if f is None:
+            rejected.append({"path": p, "reason": "path_escapes_root"})
+            continue
         if not f.exists():
             rejected.append({"path": p, "reason": "missing_file"})
             continue
@@ -526,7 +558,8 @@ class PUCT:
         total = sum(n["visits"] for n in self.nodes) or 1
         best, best_u = None, -1e9
         for i, n in enumerate(self.nodes):
-            rank = n["score"] if n["score"] is not None else 0.0
+            q = n.get("q")
+            rank = q if q is not None else (n["score"] if n["score"] is not None else 0.0)
             u = rank + self.c * (n["prior"] ** self.pe) * math.sqrt(total) / (1 + n["visits"])
             if u > best_u:
                 best, best_u = i, u
@@ -534,12 +567,17 @@ class PUCT:
 
     def expand(self, parent: int, child: "Candidate", prior=0.5):
         self.nodes.append({"parent": parent, "depth": (self.nodes[parent]["depth"] + 1) if parent >= 0 else 0,
-                           "candidate": child, "score": None, "visits": 0, "prior": prior})
+                           "candidate": child, "score": None, "q": None, "visits": 0, "prior": prior})
 
     def backprop(self, idx: int, score: float):
-        n = self.nodes[idx]; n["score"] = max(n["score"] or 0.0, score); n["visits"] += 1
+        n = self.nodes[idx]
+        n["score"] = max(n["score"] or 0.0, score)
+        n["q"] = max(n.get("q") or 0.0, score)
+        n["visits"] += 1
         while n.get("parent", -1) >= 0:
-            n = self.nodes[n["parent"]]; n["visits"] += 1
+            n = self.nodes[n["parent"]]
+            n["q"] = max(n.get("q") or 0.0, score)
+            n["visits"] += 1
 
 
 # ---------------- MAP-Elites islands (S11b) ----------------

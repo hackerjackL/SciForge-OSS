@@ -211,9 +211,9 @@ def render_tikz(src: Path, out_pdf: Path, out_svg: Path, dpi: int,
     # and failed the A3 palette audit on every tikz render).
     inject = "\n".join(
         "\\definecolor{sf%s}{HTML}{%s}"
-        % (name.replace("-", ""), st.TOKENS[name].lstrip("#"))
-        for name in ("ink", "surface", "blue", "sage", "mauve",
-                     "ochre", "taupe", "rose")
+        % (name.replace("-", ""), hex_val.lstrip("#"))
+        for name, hex_val in st.TOKENS.items()
+        if isinstance(hex_val, str) and hex_val.startswith("#") and len(hex_val) == 7
     ) + "\n"
     tex = tex.replace("\\begin{document}", "\\begin{document}\n" + inject, 1)
     bad = palette_check(tex, src.name)

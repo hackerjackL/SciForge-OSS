@@ -178,13 +178,13 @@ def _resolve(doc, dotted: str):
                 picked = _select(item, name, sel)
                 if picked is None:
                     return None
-                out += _fan(picked)
+                out += _fan(picked) if sel is not None else [picked]
             cur = out
             continue
         picked = _select(cur, name, sel) if isinstance(cur, dict) else None
         if picked is None:
             return None
-        cur = _fan(picked)
+        cur = _fan(picked) if sel is not None else picked
     return cur
 
 
@@ -277,17 +277,32 @@ def _derive(check: str, values: list[float], expected,
     return None
 
 
+_PARAMETERIZED_CHECKS = frozenset({
+    "all_le_ratio", "all_ge_ratio", "all_lt_ratio",
+    "min_ge", "max_le", "min_gt", "max_lt",
+    "count_negative", "count_positive", "count_zero", "count_ge", "count_le",
+})
+
+
 def _artifacts(ws: Path, rel: str) -> list[Path]:
     """Resolve a witness `artifact`, which may be a glob.
 
     A claim like "every trained model covers all ten classes" spans one
     RESULT.json per group, so the witness has to name the set rather than pick a
     file -- picking one would let the false group escape unregistered.
+    Containment: paths escaping `ws` are rejected.
     """
-    target = ws / str(rel)
+    ws_root = ws.resolve()
+    rel_s = str(rel)
+    if Path(rel_s).is_absolute():
+        return []
+    target = (ws_root / rel_s).resolve()
     if target.is_file():
-        return [target]
-    hits = sorted(p for p in ws.glob(str(rel)) if p.is_file())
+        return [target] if target.is_relative_to(ws_root) else []
+    hits = sorted(
+        p for p in ws_root.glob(rel_s)
+        if p.is_file() and p.resolve().is_relative_to(ws_root)
+    )
     return hits
 
 
@@ -377,18 +392,25 @@ def check(ws: Path) -> dict:
             if values_b is None:
                 failures.append(f"{fname}: {why_b}")
                 continue
-                continue
             if len(values_b) != len(values):
                 failures.append(
                     f"{fname}: field {field} has {len(values)} value(s) but field_b "
                     f"{fb} has {len(values_b)}; they must correspond element-wise")
                 continue
-        got = _derive(str(chk), values, expected, values_b)
+        try:
+            got = _derive(str(chk), values, expected, values_b)
+        except (TypeError, ValueError, IndexError):
+            got = None
         if got is None:
             unknown_check += 1
             failures.append(f"{fname}: check {chk!r} is not in the supported vocabulary")
             continue
-        if bool(got) == bool(expected):
+        base_chk = str(chk)[len("diff_"):] if str(chk).startswith("diff_") else str(chk)
+        if str(chk) in _PARAMETERIZED_CHECKS or base_chk in _PARAMETERIZED_CHECKS:
+            ok = bool(got)
+        else:
+            ok = bool(got) == bool(expected)
+        if ok:
             verified += 1
             rows.append({"file": fname, "sha256": h, "status": "verified",
                          "check": chk, "n_values": len(values),
@@ -419,6 +441,7 @@ def check(ws: Path) -> dict:
         "unknown_check": unknown_check,
         "failures": failures,
         "rows": rows,
+        "witnesses": witnesses,
         "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -440,9 +463,9 @@ def main(argv=None) -> int:
         for f in doc["failures"][:10]:
             print("  -", f)
     if args.write_verdict:
-        vd = args.workspace / ".sciforge" / "verdicts"
-        vd.mkdir(parents=True, exist_ok=True)
-        (vd / "CLAIM_WITNESS.json").write_text(
+        ad = args.workspace / ".sciforge" / "audits"
+        ad.mkdir(parents=True, exist_ok=True)
+        (ad / "CLAIM_WITNESS.json").write_text(
             json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
     return 0 if doc["verdict"] in ("PASS", "WARN") else 2
 

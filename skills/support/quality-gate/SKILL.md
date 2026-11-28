@@ -1,9 +1,11 @@
 ---
 name: quality-gate
-version: 1.8.0
 description: "Final pre-writing gate checking all upstream audits passed before paper-writing finalizes. Phase 12 boundary. Invoke to enforce the quality floor before the manuscript is sealed."
-type: reference-skill
-role: pre-writing-quality-gate
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: reference-skill
+  role: pre-writing-quality-gate
 ---
 
 # Quality Gate (SciForge-OSS — Discipline-Agnostic)

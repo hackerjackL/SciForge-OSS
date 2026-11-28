@@ -33,9 +33,13 @@ SUMMARY_DOCS = (".sciforge/verdicts/PIPELINE_VERDICT_SUMMARY.md",
                 "README.md", "output/RUN_PREPRINT.md")
 
 
+_URL_RE = re.compile(r"https?://\S+", re.I)
+
+
 def _candidate_paths(text: str, ws: Path) -> set[Path]:
     out = set()
-    for tok in PATH_RE.findall(text):
+    cleaned = _URL_RE.sub(" ", text)
+    for tok in PATH_RE.findall(cleaned):
         tok = tok.strip("`'\"()[]<>:;,")
         if not tok or tok.startswith(("http", "www", "//")):
             continue
@@ -57,7 +61,8 @@ def check(ws: Path) -> tuple[str, list[str]]:
         return "SKIP", ["no RUNSTATE.json (not a kernel/skill run yet)"]
     problems: list[str] = []
     try:
-        status = json.loads(rs.read_text()).get("status")
+        rs_doc = json.loads(rs.read_text())
+        status = (rs_doc.get("data") or rs_doc).get("status") if isinstance(rs_doc, dict) else None
     except Exception:
         status = None
     if status != "completed":

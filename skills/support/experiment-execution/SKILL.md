@@ -1,9 +1,11 @@
 ---
 name: experiment-execution
 description: "Two-stage experiments (toy→full+background) with v3.2 proxy auto-mount + async dataset download + v3.4 Step 0d.0 local benchmark registry check (avoid re-download) + Step 5.0 full-code smoke gate (1-step end-to-end, writes .SMOKE.json, wired into ordered chain before dispatch). Phase 6b/6c. Invoke for any computational/experimental verification."
-type: support-skill
-role: experiment-runner
-version: 1.8.0
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: support-skill
+  role: experiment-runner
 ---
 
 # Experiment Execution (SciForge-OSS — Toy + Full + Background Dispatch)
@@ -169,6 +171,7 @@ def detect_device():
     if hasattr(torch.backends,'mps') and torch.backends.mps.is_available(): return torch.device('mps')
     return torch.device('cpu')
 DEVICE = detect_device()
+# ALL tensors/models: x = x.to(DEVICE); model = model.to(DEVICE)
 ```
 
 **Background-by-default (v1.5.0 — never timeout)**: ANY experiment (toy or full) whose
@@ -186,8 +189,6 @@ sensitivity to inclusion criteria · power / minimum-detectable-effect · (causa
 claim whose applicable probes fail is downgraded or routed to Limitations (negative-result
 discipline). This is what lifts a run from general-journal to SCI-tier rigor without breaking
 domain-agnosticism.
-# ALL tensors/models: x = x.to(DEVICE); model = model.to(DEVICE)
-```
 
 **Fallback contract**: if the requested `device` (e.g., `cuda`) is unavailable, fall back to `fallback_device` (default `cpu`) + log WARN to `RESULT.json`/`STATUS.json` (`device_fallback: cuda->cpu, reason: no_cuda`). **Do NOT BLOCK on a missing GPU** — the toy may still run on CPU within the foreground 5-min budget. For a full experiment requiring a GPU, if only CPU is available, the full experiment is dispatched to background with `device=cpu` + a longer `timeout_full` estimate (CPU is slower) + WARN.
 

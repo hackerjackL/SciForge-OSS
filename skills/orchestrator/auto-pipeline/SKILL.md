@@ -1,10 +1,12 @@
 ---
 name: auto-pipeline
-version: 1.8.0
 description: "SciForge-OSS autonomous 26-node research pipeline: one scientific question → submission-ready paper. Idea discovery → theory derivation → experiments → logic/leakage audits → paper writing → compile → cross-model review → citation audit. v3.4 adds: human_skip=true (production-grade checkpoint skip), figure budget + composite/group figures, Reproducibility/Data Availability statements, LaTeX pipeline-leakage scrub gate. Invoke when the user wants a complete end-to-end research run on a specific problem or Q-id. Single-question per invocation (does not auto-iterate over all problems). Calls sub-skills (domain-learner, idea-discovery, novelty-check, universal-retrieval, theory-derivation, experiment-execution, dynamic-sandbox, dynamic-tooling, leakage-audit, logic-verification, paper-writing, paper-compile, auto-review-loop, citation-audit) via use_skill during the run."
-argument-hint: "[Q-id or research question] — effort: lite|balanced|max|beast, human_skip: true|false, test_mode: true|false"
-type: orchestrator
-role: single-question-research-orchestrator
+license: MIT
+metadata:
+  version: "1.8.1"
+  type: orchestrator
+  role: single-question-research-orchestrator
+  argument-hint: "[Q-id or research question] — effort: lite|balanced|max|beast, human_skip: true|false, test_mode: true|false"
 ---
 
 # Auto Pipeline (SciForge-OSS — Single-Question, 26-Node DAG Loop; "21-Phase" Is the Legacy Name)
@@ -305,7 +307,6 @@ Phase 15: /citation-audit — multi-layer citation + DOI audit (arXiv + CrossRef
 Phase 15.5: /publishability-score — 6-dimension publishability gate
 Phase 16: final assembly + artifact archival + RUN_PREPRINT
 ```
-```
 
 **Run Preprint Archive (v1.4.0 — cross-run cumulative memory, adapted from the AgentRxiv mechanism)**: at Phase 16 the orchestrator MUST write `output/RUN_PREPRINT.md` — a structured one-page digest of the finished run: problem + anchored gap-ids, selected idea, fired kill arguments, verdict trail summary (from PIPELINE_VERDICT_SUMMARY), discovered-but-unexplored gaps, budget consumption (from RUN_BUDGET), and explicit failure notes. Purpose: later runs' ideation phase queries the surrounding run-archive directory (siblings of this workspace) alongside the literature, so new ideas anchor on the system's OWN prior partial results and failures, not only external gaps — turning independent runs into a compounding research program. The preprint is a deliverable-adjacent archive document: human-readable Markdown, no machine schema, never gates the pipeline (missing = WARN `run_preprint_missing`, never BLOCKED).
 
@@ -356,7 +357,7 @@ Not all phases apply to all problems. Each phase has a **mode** that determines 
 
 **Co-skills and the two phasegraph keys that declare them (v1.8.1).** A phase node's `skill` may instead be a `skills` list: `skills[0]` is the primary skill and the remaining entries are co-skills, loaded with the same phase bundle (pointer-load). The single-string form stays legal, and a test pins `skills[0]` as the primary. Declared today: **6a → [theory-derivation, dynamic-sandbox]**; **6b / 6c → [experiment-execution, dynamic-sandbox, dynamic-tooling]** — matching the real consumers (`theory-derivation` Step 10, `experiment-execution`'s sandbox/tool steps). A co-skill adds **no DAG node**: the node count stays 26, and `ci_check`'s node-count check compares prose claims against the executable topology.
 
-`skill_scopes` declares a per-co-skill scope ruling keyed by skill path; `bundle.co_skill_block()` recites any matching ruling verbatim into every phase bundle that names that co-skill, so the boundary travels with the prompt instead of living only in prose. It carries one ruling today — the `dynamic-tooling` / `dep_gate` conflict, resolved by **scoping the skill, not loosening the gate**: a tool it authors is WORKSPACE SOURCE, not a new import root, so it is written under `src/` (or `experiments/`) and imported as a sibling module. See [`../meta-skills/dynamic-tooling/SKILL.md`](../meta-skills/dynamic-tooling/SKILL.md).
+`skill_scopes` declares a per-co-skill scope ruling keyed by skill path; `bundle.co_skill_block()` recites any matching ruling verbatim into every phase bundle that names that co-skill, so the boundary travels with the prompt instead of living only in prose. It carries one ruling today — the `dynamic-tooling` / `dep_gate` conflict, resolved by **scoping the skill, not loosening the gate**: a tool it authors is WORKSPACE SOURCE, not a new import root, so it is written under `src/` (or `experiments/`) and imported as a sibling module. See [`../../meta-skills/dynamic-tooling/SKILL.md`](../../meta-skills/dynamic-tooling/SKILL.md).
 
 ### Degradation Rules
 

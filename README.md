@@ -3,7 +3,7 @@
 > **[English](README.md)** | **[中文](README.zh.md)**
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.8.0-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.8.1-green.svg)](CHANGELOG.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![GitHub](https://img.shields.io/badge/repo-gitcode-blue)](https://gitcode.com/GewisLab/SciForge-OSS)
 [![AI for Science](https://img.shields.io/badge/AI%20for-Science-ff69b4)](https://gitcode.com/GewisLab/SciForge-OSS)
@@ -177,7 +177,7 @@ sciforge init ./my-research   # scaffold a SciForge project skeleton in a target
 If you prefer not to use npm, clone and use `bin/sciforge.js` directly (no external deps, pure Node stdlib):
 
 ```bash
-git clone https://github.com/hackerjackL/SciForge-OSS.git
+git clone https://gitcode.com/GewisLab/SciForge-OSS.git
 cd SciForge-OSS
 
 # call bin directly with node (no install)
@@ -192,11 +192,17 @@ sciforge --help
 
 `package.json`'s `bin` field registers `sciforge` pointing at `./bin/sciforge.js`; the `files` field declares the distribution contents (`skills/` + `AGENT_GUIDE.md` + root `SKILL.md` + `bin/`). The scoped name `@gewislab/sciforge-oss` means the npm registry shows it under the `gewislab` organization.
 
-### Method 4: Add the skill files to an existing research project
+### Method 3: Export standalone standard Agent Skills (`agentskills.io`) or add to an existing project
 
 ```bash
-cp -r SciForge-OSS/skills/ /your-project/
-cp SciForge-OSS/AGENT_GUIDE.md /your-project/
+# Export self-contained standard Agent Skills (resolves shared-references into each skill's references/)
+sciforge skills export --all --out ~/.agents/skills
+
+# Or export a single skill for Claude Code / Codex / Cursor / Antigravity
+sciforge skills export --skill paper-writing --out ~/.claude/skills
+
+# Or export zero-script portable Markdown skills
+sciforge skills export --all --profile portable-md --out ./dist/portable-skills
 ```
 
 ### AI agent configuration
@@ -285,7 +291,6 @@ Phase 15: /citation-audit — multi-layer citation + DOI audit (arXiv + CrossRef
 Phase 15.5: /publishability-score — 6-dimension publishability gate
 Phase 16: final assembly + cleanliness audit
 ```
-```
 
 **Fallback contract (bounded 3 rounds)**: each phase with a ↻ falls back to the relevant prior phase on failure, bounded to 3 rounds per failure-type. Past round 3 → BLOCKED + surfaced to the human. **BA (Backtracking-After)**: when an experiment falsifies the idea's core claim (Phase 6c full FAIL after toy PASS / Phase 8 FATAL contradiction / Phase 14 kill-argument sustained), the orchestrator backtracks to Phase 2 to regenerate the idea (bounded 2 rounds) — distinct from phase-internal 3-round fallback.
 
@@ -341,7 +346,7 @@ SciForge-OSS/
 ├── README.zh.md                     # Chinese version
 ├── CHANGELOG.md                     # version history
 ├── CITATION.cff                      # citation metadata
-├── package.json                     # npm distribution metadata (local CLI; not published to registry)
+├── package.json                     # npm distribution metadata (@gewislab/sciforge-oss)
 ├── bin/sciforge.js                  # local CLI (init / tools-check / tools-install / run·resume·approve·evolve·serve → kernel)
 ├── bench/s2demo/                    # v1.7 ScientistTwo-mold CPU demo sub-bench (4 numpy tasks + ladder harness)
 ├── kernel/                          # v1.5.0 runtime kernel (Python >= 3.10, stdlib-only control plane)

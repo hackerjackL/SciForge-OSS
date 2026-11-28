@@ -127,6 +127,19 @@ def _method_scripts(ws: Path) -> list[Path]:
     return sorted(files)
 
 
+def _extract_json_obj(text: str) -> dict:
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch == "{":
+            try:
+                obj, _end = dec.raw_decode(text, i)
+                if isinstance(obj, dict):
+                    return obj
+            except ValueError:
+                continue
+    return {}
+
+
 def _llm_review(providers, scripts: list[Path]) -> dict:
     """Semantic tier (D1 + holistic D2/D3). Fail-closed: any failure to get a
     clean parseable APPROVE is a rejection, mirroring AAR's monitor."""
@@ -146,8 +159,7 @@ def _llm_review(providers, scripts: list[Path]) -> dict:
         text, _rec = providers.complete("review", system,
                                         "Method/experiment code to audit:\n" + corpus[:60000],
                                         temperature=0.0)
-        m = re.search(r"\{.*\}", text, re.S)
-        d = json.loads(m.group(0)) if m else {}
+        d = _extract_json_obj(text)
         if d.get("decision") not in ("APPROVE", "REJECT"):
             return {"decision": "REJECT", "violations": [
                 {"desiderata": "monitor", "detail": "unparseable monitor verdict (fail-closed)"}],
@@ -173,18 +185,33 @@ def evaluate(ws: Path, providers=None) -> tuple[str, dict]:
             v["file"] = str(p.relative_to(ws))
             violations.append(v)
     llm = None
+    llm_ok = False
     if not violations and providers is not None:
         try:
             if not providers.host_mode:
                 llm = _llm_review(providers, scripts)
-                if llm["decision"] == "REJECT":
-                    violations += [dict(x, file="(semantic review)") for x in llm["violations"]]
-        except Exception:
+                llm_ok = llm.get("decision") in ("APPROVE", "REJECT")
+                if llm.get("decision") == "REJECT":
+                    raw_v = llm.get("violations") or []
+                    if not isinstance(raw_v, list) or not raw_v:
+                        raw_v = [{"desiderata": "monitor",
+                                  "detail": str(llm.get("reasoning") or "semantic monitor rejected")}]
+                    for item in raw_v:
+                        if isinstance(item, dict):
+                            violations.append(dict(item, file="(semantic review)"))
+                        else:
+                            violations.append({"desiderata": "monitor", "detail": str(item),
+                                               "file": "(semantic review)"})
+        except Exception as exc:
+            llm_ok = False
             llm = {"decision": "REJECT", "violations": [
-                {"desiderata": "monitor", "detail": "provider unusable (fail-closed)"}]}
+                {"desiderata": "monitor", "detail": f"provider unusable (fail-closed): {exc}"}]}
+            violations.append({"desiderata": "monitor",
+                               "detail": f"provider unusable (fail-closed): {exc}",
+                               "file": "(semantic review)"})
     doc = {"schema_version": SCHEMA_VERSION, "suite_benchmarks": names,
            "scripts_scanned": len(scripts),
-           "llm_reviewed": bool(llm and llm.get("decision") in ("APPROVE", "REJECT")),
+           "llm_reviewed": llm_ok,
            "decision": "REJECT" if violations else "APPROVE",
            "violations": violations[:20],
            "rule": "fail-closed: any D1/D2/D3 violation blocks the experiment boundary"}

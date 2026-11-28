@@ -250,15 +250,66 @@ DOMAIN_FAMILY = [
 FOREIGN_MIN = 4
 
 ENTRY_RE = re.compile(r"@(\w+)\s*\{\s*([^,]+),", re.I)
-FIELD_RE = re.compile(r"(\w+)\s*=\s*[\{\"]([^\}\"]*)[\}\"]", re.I)
+FIELD_NAME_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)\s*=\s*")
+SKIP_ENTRY_KINDS = {"comment", "string", "preamble"}
 TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z\-']*")
 ACRO_RE = re.compile(r"\b([A-Z]{2,6}|[A-Z][a-z]?[A-Z][A-Za-z]{0,4})\b")
+
+
+def _parse_bib_fields(body: str) -> dict[str, str]:
+    """Brace-depth aware BibTeX field parser (handles nested braces like {{BCa}})."""
+    fields: dict[str, str] = {}
+    pos, n = 0, len(body)
+    while pos < n:
+        m = FIELD_NAME_RE.search(body, pos)
+        if not m:
+            break
+        key = m.group(1).lower()
+        i = m.end()
+        if i >= n:
+            break
+        ch = body[i]
+        if ch == "{":
+            depth, i = 1, i + 1
+            start = i
+            while i < n and depth > 0:
+                if body[i] == "{":
+                    depth += 1
+                elif body[i] == "}":
+                    depth -= 1
+                i += 1
+            val = body[start:i - 1 if depth == 0 else i]
+        elif ch == '"':
+            i += 1
+            start = i
+            depth = 0
+            while i < n:
+                if body[i] == "{":
+                    depth += 1
+                elif body[i] == "}" and depth > 0:
+                    depth -= 1
+                elif body[i] == '"' and depth == 0 and (i == start or body[i - 1] != "\\"):
+                    break
+                i += 1
+            val = body[start:i]
+            if i < n and body[i] == '"':
+                i += 1
+        else:
+            start = i
+            while i < n and body[i] not in ",}\r\n":
+                i += 1
+            val = body[start:i].strip()
+        fields[key] = val.strip()
+        pos = i
+    return fields
 
 
 def parse_bib(text: str) -> list[dict]:
     entries = []
     for m in ENTRY_RE.finditer(text):
         kind, key = m.group(1).lower(), m.group(2).strip()
+        if kind in SKIP_ENTRY_KINDS:
+            continue
         start = m.end()
         depth, i = 1, start
         while i < len(text) and depth:
@@ -267,8 +318,8 @@ def parse_bib(text: str) -> list[dict]:
             elif text[i] == "}":
                 depth -= 1
             i += 1
-        body = text[start:i]
-        fields = {k.lower(): v for k, v in FIELD_RE.findall(body)}
+        body = text[start:i - 1 if depth == 0 else i]
+        fields = _parse_bib_fields(body)
         entries.append({"kind": kind, "key": key, **fields})
     return entries
 
