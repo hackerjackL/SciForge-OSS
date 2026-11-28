@@ -2,6 +2,7 @@
 name: experiment-ladder
 description: "ScientistTwo §3.2 subset→full-set experiment ladder with the 3-state Critic {BAD|GOOD|ENGINEER≤2}. Companion to /experiment-execution at phases 6b/6c: reproduce the baseline on the subset, run the candidate, decide the critic state, promote only on strict full-set improvement. Writes .sciforge/audits/S2_LADDER.json (kernel gate s2_ladder at the 6c boundary)."
 license: MIT
+allowed-tools: "Read Write Bash Grep Glob"
 metadata:
   version: "1.8.1"
   type: support-skill
@@ -72,6 +73,7 @@ metadata:
 
 - Never edit `relative_gain_pct` by hand — recompute with `ladder.relative_gain`.
 - Never mark `verified:true` without both full-set numbers present.
+- Never discard an `ENGINEER` candidate before exhausting both tuning rounds (`engineer_rounds == 2`); conversely, if `BAD` or `engineer_rounds == 2` still fails full-set improvement, `scripts/idea_viability_gate.py` prohibits paper writing at Phase 12 and emits `output/NEGATIVE_RESULT_POSTMORTEM.md` (loop back to Phase 2 with `KILL_ARGUMENT.json` instead of writing an unsubstantiated draft).
 - BAD/ENGINEER candidates do not cross 6c; the gate rejects the state itself.
 - Theory-only route never reaches this skill (6c is `skip_on_route: theory-only`).
 - Do not duplicate the critic logic in prose — call `s2.ladder.decide`.

@@ -2,6 +2,7 @@
 name: citation-audit
 description: "Final multi-layer citation verification across existence, metadata and context axes (arXiv + CrossRef lookups; Semantic Scholar Layer 3 when reachable, with explicit degraded-mode disclosure) catching hallucinated refs, wrong-context citations, title/venue/year drift. Phase 15. Invoke before submission."
 license: MIT
+allowed-tools: "Read Write WebFetch WebSearch Bash"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -337,6 +338,20 @@ The `--uncited` flag does **not** appear in this table: uncited entries are advi
 
 > Follow these shared protocols for all output files:
 > - **[Output Protocol](../../shared-references/output-protocol.md)** — versioned writes + MANIFEST logging + output language (merged single source of truth)
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only citation_audit,citation_support,doi_gate
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `CITATION_AUDIT.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

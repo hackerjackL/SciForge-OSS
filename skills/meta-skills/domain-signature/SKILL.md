@@ -2,6 +2,7 @@
 name: domain-signature
 description: "Fast-path rule-based domain signature hint — Phase 1a (OPTIONAL). Writes domain-signature-hint.json consumed only by domain-learner as a prior. Invoke for cold-start domain detection when literature is sparse."
 license: MIT
+allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"
   type: meta-skill
@@ -145,6 +146,19 @@ The **hint** is written to `refine-logs/domain-signature-hint.json` and consumed
 | `/result-to-claim` | Calibrates confidence based on domain feasibility |
 
 > **Note**: These consumers read `domain-signature.json` (learner output), NOT the hint file produced here.
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only validate_verdicts
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

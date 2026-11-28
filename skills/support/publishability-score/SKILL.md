@@ -2,6 +2,7 @@
 name: publishability-score
 description: "Final publishability scoring across dim1-first-axis + multi-dim. Phase 15.5. Invoke after citation-audit for the go/no-go submission verdict."
 license: MIT
+allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"
   type: support-skill
@@ -164,6 +165,20 @@ Write `PUBLISHABILITY_SCORE.json` + `PUBLISHABILITY_SCORE.md` (human-readable). 
   "notes": "..."
 }
 ```
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only fairness_gate,submission_ready
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `PUBLISHABILITY_SCORE.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

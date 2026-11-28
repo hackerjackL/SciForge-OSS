@@ -2,6 +2,7 @@
 name: idea-discovery
 description: "Generate 8-12 candidate research ideas via MCTS over a DAG, with 6-axis pre-screen (novelty/feasibility/relevance/tractability/data-readiness/EG) and gap anchoring (every promoted idea cites a gap-id from literature/GAP_REPORT.md). Phase 2. Invoke after domain signature is ready, before novelty-check."
 license: MIT
+allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"
   type: meta-skill
@@ -267,6 +268,18 @@ The human picks the final idea. Record in `FINAL_PROPOSAL.md`:
 
 > Follow these shared protocols for all output files:
 > - **[Output Protocol](../../shared-references/output-protocol.md)** — versioned writes + MANIFEST logging + output language (merged single source of truth)
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only gap_gate,rep_plan_present
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

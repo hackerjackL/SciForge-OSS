@@ -2,6 +2,7 @@
 name: adversarial-falsification
 description: "Stress-test an idea's hypotheses with domain-specific failure modes + Ouroboros basic integration (D dim). Phase 2.5 (MANDATORY). Invoke after idea-discovery, before the human checkpoint."
 license: MIT
+allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"
   type: support-skill
@@ -243,6 +244,20 @@ Check whether the required data exists and is accessible. This prevents "data-le
 | `strictness` | enum | `normal` | `relaxed` (pass if uncertain), `normal`, `strict` (falsify unless clearly safe) |
 | `max_attack_vectors` | int | `5` | Number of attack vectors to execute (1-5) |
 | `require_literature_search` | bool | `true` | Whether to search literature for contradicting evidence |
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only validate_verdicts
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `BLINDSPOT_CHECK.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

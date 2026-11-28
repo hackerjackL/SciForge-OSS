@@ -2,6 +2,7 @@
 name: kill-argument
 description: "Adversarial attack-defense self-review: write the single strongest 200-word rejection, then defend point-by-point and surface load-bearing unresolved issues. Phase 14 sub-step. Invoke after stable score, before submission/rebuttal."
 license: MIT
+allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -305,6 +306,20 @@ When `/kill-argument` is invoked as part of a KILL loop-back (a "kill the idea" 
 
 > Follow these shared protocols for all output files:
 > - **[Output Protocol](../../shared-references/output-protocol.md)** — versioned writes + MANIFEST logging + output language (merged single source of truth)
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only validate_verdicts
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `KILL_ARGUMENT.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

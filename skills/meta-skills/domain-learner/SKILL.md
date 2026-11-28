@@ -2,6 +2,7 @@
 name: domain-learner
 description: "Learn a discipline's signature (evidence_type, methodology, writing style, failure modes, and evidence_norm — what counts as sufficient evidence here) from literature — Phase 1b, sole writer of domain-signature.json. Invoke when the pipeline needs domain adaptation for a new problem."
 license: MIT
+allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"
   type: meta-skill
@@ -170,6 +171,19 @@ for better domain adaptation.
 
 - `refine-logs/domain-signature.json` — learned domain profile (overrides /domain-signature's low-confidence output; consumed uniformly by all downstream skills; schema compatible with /domain-signature)
 - `refine-logs/domain-learning-log.md` — detailed learning log (searches, analyses, synthesis)
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only validate_verdicts
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

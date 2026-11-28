@@ -2,6 +2,7 @@
 name: rebuttal
 description: "Point-by-point rebuttal / appeal letter generator: after a rejection or a review round, classify every reviewer point (experiment_redesign / pivot / kill / wording), concede what must be conceded, respond with evidence, and emit exact manuscript changes. Output: paper/REBUTTAL_LETTER.md. Invoke after reviews land or a rejection letter arrives."
 license: MIT
+allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -126,6 +127,19 @@ manuscript changes are quoted as diffs and highlighted in the revision.
 
 ...
 ```
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only validate_verdicts
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

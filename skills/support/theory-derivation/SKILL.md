@@ -2,6 +2,7 @@
 name: theory-derivation
 description: "SymPy symbolic derivation with step-by-step machine verification; theory-only path uses engine=manual. Phase 6. Invoke after method-registry to derive and verify the theoretical result."
 license: MIT
+allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"
   type: support-skill
@@ -242,6 +243,20 @@ Step 2. ...
 ## Remarks and Interpretation
 - ...
 
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only formal_verifier
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `PROOF_AUDIT.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
+
 ## Boundaries and Non-Claims
 - ...
 
@@ -269,6 +284,8 @@ Write:
 ### Machine-readable verdict (v5.2 — always emit)
 
 Whatever the outcome, write `.sciforge/verdicts/PROOF_AUDIT.json` — the step-by-step proof-verification verdict in the audit envelope (`audit_skill` / `verdict` / `reason_code` / `summary` / `audited_input_hashes` / `details` per [`assurance-contract.md`](../../shared-references/assurance-contract.md) and [`schemas/PROOF_AUDIT.schema.json`](../../shared-references/schemas/PROOF_AUDIT.schema.json)). Coherent derivation → PASS; close-but-not-coherent → WARN or FAIL with the mismatch in `details`; cannot-be-made-coherent → FAIL/BLOCKED with the blocker as `reason_code`. A missing PROOF_AUDIT.json is a chain break — never silent-skip. The narrative stays in the derivation package (`derivations/`); consumers: `/paper-writing` Phase 6 verifier, `/publishability-score`.
+
+For formal proof-obligation batches, run `python scripts/verifiers/formal_verifier.py <spec.json> --backend auto --out .sciforge/verdicts/PROOF_AUDIT.json` (supports `sympy`, optional `z3`, and optional `lean`, returning `NOT_APPLICABLE` with `formal_backend_unavailable` when an optional external prover is absent).
 
 ## Output Protocols
 > **v5.2 verdict artifact location**: All machine-readable verdict/hash/audit JSON produced by this skill is written to `.sciforge/verdicts/` (filenames per the artifact directory structure in [`output-protocol.md`](../../shared-references/output-protocol.md); narrative reports stay in the original stage directory).

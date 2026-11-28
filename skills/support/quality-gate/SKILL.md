@@ -2,6 +2,7 @@
 name: quality-gate
 description: "Final pre-writing gate checking all upstream audits passed before paper-writing finalizes. Phase 12 boundary. Invoke to enforce the quality floor before the manuscript is sealed."
 license: MIT
+allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -328,6 +329,20 @@ All quality-gate output files must follow the standard output protocols:
 - **Versioning**: Follow `../shared-references/output-versioning.md` for timestamped copies of quality gate reports.
 - **Manifest**: Log quality gate outputs to `.sciforge/MANIFEST.md` per `../shared-references/output-manifest.md`.
 - **Language**: Follow `../shared-references/output-language.md` for output language conventions.
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only quality_gate
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `QUALITY_GATE.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

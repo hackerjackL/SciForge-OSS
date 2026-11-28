@@ -2,6 +2,7 @@
 name: unified-plotting
 description: "Render publication-quality vector figures (PDF+SVG) from data or JSON specs — 12 chart types including composite/group layouts (subfigure-grid, panel-2x2, inset-zoom), a CVD-verified high-saturation palette plus viridis/magma colormaps, 16:9 default, Nature readability floor. One entry point `scripts/plotting/render_figure.py` consolidates every diagram engine (d2/graphviz/tikz/SVG) with an embedded Nature-level audit, and enforces the per-section figure budget (Intro≥1, Methods≥1 architecture diagram MANDATORY, Results 2-4) that paper-writing consumes. Phase 11. Invoke when the paper needs figures."
 license: MIT
+allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"
   type: meta-skill
@@ -85,7 +86,7 @@ The non-negotiable goals:
 | **3D Surface** | surface, contour, wireframe, 3d-scatter | Math functions, spatial data | Python (data) |
 | **Topology** | graph, network, tree, flow-chart | Relations, hierarchies, pipelines | **d2** (5+ nodes) OR AI-direct SVG (≤4 nodes) |
 | **Architecture** | layered, hub-and-spoke, multi-plane | System architecture, workflow | **d2** (5+ nodes, `--layout=elk` for dense) OR AI-direct SVG (≤4 nodes) |
-| **Scientific** | errorbar, filled-curve, quiver, streamplot | Error ranges, vector fields | Python (data) |
+| **Scientific** | errorbar, filled-curve, quiver, streamplot, calibration, roc-pr, pareto-frontier, confusion-matrix, ablation-waterfall, raincloud | Error ranges, model calibration, Pareto trade-offs, ablations | Python (`figure_recipes.py` / `render_figure.py`) |
 | **Theoretical** | commutative-diagram, derivation-tree, concept-map, dependency-graph, counterexample-plot | Proof structures, concept relations, theorem dependencies | LaTeX `tikz-cd` (commutative) OR **d2** (concept-map, dependency-graph, 5+ nodes) OR AI-direct SVG (≤4 nodes) |
 | **Engineering Path** | ai-dev-path | AI development roadmap three-stage timeline (Stage 1/2/3 rounds + investment + risk nodes + downside protection) | **d2** (sequence/timeline) OR LaTeX `tikz`/`pgfplots` → PDF |
 | **Humanities/Arts** | timeline, argument-structure, textual-flow, comparison-map | Historical timelines, argument maps, hermeneutic diagrams | **d2** (all — same pipeline as STEM, see [`figure-quality-contract.md`](../../shared-references/figure-quality-contract.md) §5) |
@@ -381,6 +382,20 @@ Semantics: read the existing mirror (if present), upsert this figure's entry, re
 > - **[Unified Plot Theme (v3.1)](../../shared-references/figure-quality-contract.md)** — unified enforcement: data plots follow the academic theme (TeX Gyre academic fonts, Nature palette, font-size floors title≥13/axis≥12/tick≥10, 16:9 default), figures saved with vector PDF + SVG dual output; architecture/flow diagrams are mandatorily rendered via d2 / graphviz declarative rendering (d2→SVG→PDF+SVG); freehand SVG is forbidden (>4 nodes). Data plots must not be hand-written with scattered ad-hoc styles — they must follow the unified theme contract.
 > - **[Figure Quality Review](../../shared-references/figure-quality-review.md)** — two-tier visual review protocol (Tier 1: agent-native visual self-review, MANDATORY for vision-capable hosts — read `output.svg` against the 9-item checklist; Tier 2: optional external advisor; text-only hosts degrade to the mechanical audit and record `skipped-text-only`)
 
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only figure_embedding,figure_style
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `FIGURE_AUDITS.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
+
 ## Boundaries
 
 - **Dual output (PDF + SVG) is non-negotiable.** A figure with only one format is INCOMPLETE — re-render. PDF is the only format embedded in LaTeX; PNG is for AI/human viewing.
@@ -443,6 +458,8 @@ The final output is (v2.2 — dual output):
 
 ## See Also
 
+- [`references/recipe-decision-guide.md`](references/recipe-decision-guide.md) — deterministic when-to-use recipe/engine decision matrix & `recommend_figures.py` workflow
+- [`../shared-references/figure-routing-contract.md`](../../shared-references/figure-routing-contract.md) — decoupled single-primary-engine routing contract, `source_data_sha256` provenance, and optional specialist MCP mapping
 - [`../shared-references/color-themes.md`](../../shared-references/color-themes.md) — dopamine palette (Layer 1, CVD-verified) + viridis/magma/cividis data colormaps (Layer 2)
 - [`../shared-references/writing-principles.md`](../../shared-references/writing-principles.md) — figure caption style
 - [`../shared-references/output-manifest.md`](../../shared-references/output-manifest.md) — product structure contract

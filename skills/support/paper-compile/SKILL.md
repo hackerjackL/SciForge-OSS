@@ -2,6 +2,7 @@
 name: paper-compile
 description: "Compile LaTeX (elsarticle) to submission-ready PDF with zero-warnings policy + anti-deadloop escalation + table/figure overflow checks. a pipeline-leakage scrub gate consumer (refuses to compile if LEAKAGE_SCRUB.json is missing or FAIL, as a defence-in-depth re-scan). Phase 13. Invoke after paper-writing to produce main.pdf."
 license: MIT
+allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -277,6 +278,20 @@ All OSS outputs use the unified `elsarticle` template:
 
 > Follow these shared protocols for all output files:
 > - **[Output Protocol](../../shared-references/output-protocol.md)** — versioned writes + MANIFEST logging + output language (merged single source of truth)
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only compile_audit
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `PAPER_COMPILE.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

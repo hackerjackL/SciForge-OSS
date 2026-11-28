@@ -2,6 +2,7 @@
 name: dynamic-sandbox
 description: "Execute agent-written code in an isolated sandbox for toy experiments and numerical sanity checks. Invoke when experiment-execution or theory-derivation needs to run a script and capture structured output."
 license: MIT
+allowed-tools: "Read Write Bash"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -153,3 +154,16 @@ If validation fails, return a structured error.
 
 - [effort-contract](../../shared-references/effort-contract.md) — effort level definitions
 - [output-manifest](../../shared-references/output-manifest.md) — artifact structure contract
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only security_scan,dep_gate
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
+

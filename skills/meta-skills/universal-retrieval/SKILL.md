@@ -2,6 +2,7 @@
 name: universal-retrieval
 description: "Literature search + multi-layer anti-hallucination citation verification (arXiv + CrossRef mandatory; Semantic Scholar Layer 3 when reachable, 2-layer degraded mode explicitly disclosed) + filter-chain integrity audit + a broad wave that mines GAP_REPORT.md then targeted waves per surviving idea. Phase 4 (MANDATORY, never skipped). Invoke for any literature/citation work."
 license: MIT
+allowed-tools: "Read Write WebFetch WebSearch Bash"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -298,3 +299,16 @@ For each verified paper:
 - [citation-discipline](../../shared-references/citation-discipline.md) — anti-hallucination verification protocol (3 layers when available; 2-layer degraded mode disclosed per §Verification Depth)
 - [discipline-context](../../shared-references/discipline-context.md) — discipline-aware search routing
 - [output-manifest](../../shared-references/output-manifest.md) — artifact structure contract
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only gap_gate,citation_relevance,doi_gate
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
+

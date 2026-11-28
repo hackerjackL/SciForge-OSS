@@ -1,7 +1,8 @@
 ---
 name: ablation-planner
-description: "ScientistTwo §3.4 component ablation: planner emits 5–6 plans, AblCritic decides {GOOD|REFINE} under the strict 'new must strictly beat old' rule, ledger stays monotone. Phase 10 companion (before result-to-claim). Writes .sciforge/audits/ABLATION_LEDGER.json (kernel gate s2_ablation at the phase-10 boundary)."
+description: "Plan 5–6 component ablations and evaluate strict improvement monotonically before claiming results at Phase 10. Invoke before result-to-claim."
 license: MIT
+allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"
   type: support-skill

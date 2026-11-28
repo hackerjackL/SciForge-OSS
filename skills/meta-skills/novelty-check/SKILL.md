@@ -2,6 +2,7 @@
 name: novelty-check
 description: "4-axis idea elimination (novelty×0.45 + feasibility×0.25 + relevance×0.15 + EG×0.15) + frontier-gap analysis (FRONTIER_GAP.md + FRONTIER_MAP.json). Phase 3. Invoke to converge the DAG to one survivor."
 license: MIT
+allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -211,3 +212,16 @@ If no idea passes:
 - [assurance-contract](../../shared-references/assurance-contract.md) — PASS/FAIL/REVISE verdict schema
 - [citation-discipline](../../shared-references/citation-discipline.md) — literature validation for novelty checks
 - [output-manifest](../../shared-references/output-manifest.md) — artifact structure contract
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only gap_gate,idea_viability
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
+

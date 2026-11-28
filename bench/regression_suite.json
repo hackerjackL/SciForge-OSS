@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "description": "Offline multi-domain end-to-end regression suite driving the production 26-node Kernel via scripted mock host.",
+  "tasks": [
+    {
+      "id": "REG-STAT-01",
+      "domain": "statistics",
+      "problem": "Does the sample mean have lower sampling variance than the sample median for n=21 i.i.d. N(0,1) draws?",
+      "verification_type": "theory+experiment",
+      "formal_obligations": [
+        {"id": "var_scaling", "symbols": ["n", "sigma"], "lhs": "sigma**2 / n", "rhs": "sigma**2 / n"}
+      ]
+    },
+    {
+      "id": "REG-THEORY-02",
+      "domain": "mathematical_theory",
+      "problem": "Does Cauchy-Schwarz inequality guarantee non-negative L2 inner-product margin for bounded orthogonal bases?",
+      "verification_type": "theory+experiment",
+      "formal_obligations": [
+        {"id": "sq_expansion", "symbols": ["x", "y"], "lhs": "(x + y)**2", "rhs": "x**2 + 2*x*y + y**2"}
+      ]
+    },
+    {
+      "id": "REG-ML-03",
+      "domain": "machine_learning",
+      "problem": "Does regularized Huber aggregation outperform unweighted sample mean under 10% symmetric outlier contamination?",
+      "verification_type": "theory+experiment",
+      "formal_obligations": [
+        {"id": "quad_diff", "symbols": ["a", "b"], "lhs": "(a - b)*(a + b)", "rhs": "a**2 - b**2"}
+      ]
+    },
+    {
+      "id": "REG-SYS-04",
+      "domain": "systems_analysis",
+      "problem": "Does bounded-window reservoir quantile estimation maintain relative error below 2% under stationary Gaussian streams?",
+      "verification_type": "theory+experiment",
+      "formal_obligations": [
+        {"id": "linear_scale", "symbols": ["c", "x", "y"], "lhs": "c*(x + y)", "rhs": "c*x + c*y"}
+      ]
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 name: paper-writing
 description: "Compose the academic paper from research artifacts via the unified elsarticle template + 5-mode selector + a frontier-gap-consuming Introduction. Includes a pipeline-leakage scrub gate (12-class regex A-L plus the I-frontmatter sub-check, writes LEAKAGE_SCRUB.json), Reproducibility + Data Availability statements, figure-budget check in self-review. Phase 12. Invoke when research artifacts are ready to assemble the manuscript."
 license: MIT
+allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"
   type: support-skill
@@ -340,6 +341,20 @@ Before declaring the draft ready, perform a self-review:
 
 > Follow these shared protocols for all output files:
 > - **[Output Protocol](../../shared-references/output-protocol.md)** — versioned writes + MANIFEST logging + output language (merged single source of truth)
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only fantasy_gate,idea_viability,metric_unity,claim_witness,leakage_scan
+python3 scripts/validate_verdicts.py <workspace>/.sciforge/verdicts/
+```
+
+- Verdict artifact(s) this skill must leave schema-valid: `PAPER_CLAIM_AUDIT.json`, `LEAKAGE_SCRUB.json`.
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
 
 ## Boundaries
 

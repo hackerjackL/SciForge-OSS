@@ -2,6 +2,7 @@
 name: dynamic-tooling
 description: "Build custom ad-hoc tools (parsers, converters, small CLIs) the agent needs mid-run that aren't pre-provided. Invoke when no existing tool fits a pipeline step."
 license: MIT
+allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"
   type: reference-skill
@@ -185,3 +186,16 @@ A manifest entry for discoverability is fine; making the tool an importable pack
 - [integration-contract](../../shared-references/integration-contract.md) — skill integration protocol
 - [skill-config](../../shared-references/skill-config.md) — skill configuration contract
 - [output-manifest](../../shared-references/output-manifest.md) — artifact structure contract
+
+## Closed-Loop Self-Check
+
+A skill is only done when its output passes the mechanical check — not when the prose looks finished. Before reporting completion, run:
+
+```bash
+python3 scripts/gate_all.py <workspace> --only security_scan,dep_gate
+```
+
+- `PASS`/`SKIP` (phase not reached or route N/A) → proceed. `FAIL`/`BLOCKED`/`ERROR` → fix the cause and re-run; consume the printed `reason`, do not edit the verdict by hand or weaken the gate.
+- `UNPROTECTED` means the gate cannot assure this workspace (kernel-only artifact); say so in the report rather than claiming a pass.
+- Run `python3 scripts/gate_all.py --list` for the full gate catalogue; `sciforge gate verdicts --workspace <ws>` is the kernel-side equivalent.
+
