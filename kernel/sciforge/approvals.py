@@ -731,9 +731,14 @@ def accrue(ws: Path, *, phase: str, cost_usd: float | None = None,
     if cost_usd is not None:
         delta = max(0.0, float(cost_usd))
         d["api_cost_usd"] = round(max(0.0, d["api_cost_usd"] + delta), 4)  # monotone
-    if duration_s is not None:
-        d.setdefault("per_phase", {})[phase] = {
-            "duration_s": round(duration_s, 1), "cost_usd": round(cost_usd or 0.0, 4)}
+    if cost_usd is not None or duration_s is not None:
+        pp = d.setdefault("per_phase", {})
+        prev = pp.get(phase) if isinstance(pp.get(phase), dict) else {}
+        pp[phase] = {
+            "duration_s": round(float(prev.get("duration_s") or 0.0) + max(0.0, float(duration_s or 0.0)), 1),
+            "cost_usd": round(float(prev.get("cost_usd") or 0.0) + max(0.0, float(cost_usd or 0.0)), 4),
+            "attempts": int(prev.get("attempts") or 0) + 1,
+        }
     if pivot:
         d["pivot_count"] += 1
     if ba:

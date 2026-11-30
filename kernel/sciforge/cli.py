@@ -53,6 +53,7 @@ def main(argv=None) -> int:
     p_res = sub.add_parser("resume", help="replay events and continue a crashed run")
     p_res.add_argument("--workspace", type=Path, required=True)
     p_res.add_argument("--loop", action="store_true")
+    p_res.add_argument("--max-steps", type=int, default=400)
 
     p_st = sub.add_parser("status", help="RUNSTATE + verdict trail + budget summary")
     p_st.add_argument("--workspace", type=Path, required=True)
@@ -232,9 +233,13 @@ def main(argv=None) -> int:
         if action == "completed":
             print(json.dumps({"status": "done", "phase": k.rs.data.get("current_phase")}, indent=2))
             return 0
-        r = k.run() if a.loop else k.step()
+        if k.rs.status == "paused_blocked":
+            k.log.emit(k.rs.data.get("current_phase", "?"), "resume_blocked",
+                       {"from": "paused_blocked",
+                        "reason_code": k.rs.data.get("reason_code", "")})
+        r = k.run(max_steps=a.max_steps) if a.loop else k.step()
         print(json.dumps(r, indent=2, ensure_ascii=False))
-        return 0
+        return 0 if r.get("status") in ("advanced", "done", "halted") else 1
     if a.cmd == "status":
         return cmd_status(a)
     if a.cmd == "approve":

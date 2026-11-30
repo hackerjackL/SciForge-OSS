@@ -99,6 +99,8 @@ bench/s2demo/results/
 
 # stray top-level eval logs (agents leak cwd-relative logs here)
 logs/
+# out-of-bounds host scratch folder (when a host leaks probes to repo root)
+.sciforge-tmp/
 runs/LESSONS_INDEX.jsonl
 # Derived cross-run indexes: rebuildable from the runs themselves, so they stay
 # local like the runs do. PRODUCTION_LEDGER is the durable production record —

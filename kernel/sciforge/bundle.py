@@ -181,13 +181,15 @@ def hard_constraints(ws: Path, budget: dict) -> list[str]:
     out.append("every citation must pass multi-layer verification (arXiv + CrossRef mandatory; Semantic Scholar Layer 3 when reachable, degraded mode disclosed; citation-discipline.md); zero fabricated refs")
     out.append("figures only via scripts/plotting/render_figure.py (no bypass); PDF+SVG dual output")
     out.append(f"INV-G1 anchor hash = {budget.get('_problem_hash', 'unset')} — do not drift the Q-id")
+    out.append(f"workspace boundary: write ALL scratch/temp/output files strictly under {ws} (.sciforge/tmp/ for scratch) — NEVER create files (such as .sciforge-tmp/) inside the SciForge skill repository root")
     return out
 
 
 def build(ws: Path, phase: dict, budget: dict, inputs_hint: dict | None = None) -> Path:
     """Write .sciforge/refine-logs/phase_<id>.bundle.md; return its path."""
     pid = phase["id"]
-    p = ws / ".sciforge" / "refine-logs" / f"phase_{pid.replace('.', '_')}.bundle.md"
+    pid_safe = pid.replace(".", "_")
+    p = ws / ".sciforge" / "refine-logs" / f"phase_{pid_safe}.bundle.md"
     skills = phase_skills(phase)
     task = (f"Execute phase {pid} per the skill contract at "
             f"`{skills[0] if skills else '(kernel-native)'}`.")
@@ -226,8 +228,9 @@ def build(ws: Path, phase: dict, budget: dict, inputs_hint: dict | None = None) 
             if tags:
                 lines.append(f"- [integrity] input '{k}' carried harness-like tags "
                              f"{tags} — neutralized; investigate the upstream source")
-    lines += ["", "## Return contract",
-              'Report a single JSON object: {"verdict": "PASS|WARN|FAIL|BLOCKED|NOT_APPLICABLE",'
+    lines += ["", "## Return contract (dual-channel — mandatory)",
+              f'1. Write the single JSON verdict object to `.sciforge/host/phase_{pid_safe}.verdict_out.json` BEFORE finishing.',
+              '2. Also emit that same JSON object as your final message: {"verdict": "PASS|WARN|FAIL|BLOCKED|NOT_APPLICABLE",'
               ' "artifacts": ["rel/paths"], "notes": "...", "cost_usd": <host-reported optional>}']
     p.write_text("\n".join(lines) + "\n")
     return p

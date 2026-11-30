@@ -237,6 +237,13 @@ Check whether the required data exists and is accessible. This prevents "data-le
 | Assumption health 4-6 OR counterexample found | WEAKENED — must re-express idea to fix |
 | Assumption health < 4 OR evidence contradicts | FALSIFIED — reject immediately |
 
+### Phase 2.5 Return Verdict & `FALSIFICATION_RECORD.json`
+
+Write `.sciforge/refine-logs/FALSIFICATION_RECORD.json` with `overall_outcome` (`"SURVIVE"` | `"WEAKENED"` | `"FALSIFIED"`) and `survivors_count`:
+- **≥1 candidate survives** (even with `remaining_risk` caveats or other candidates eliminated into `.sciforge/refine-logs/failed_ideas.json`): set `overall_outcome: "SURVIVE"` and return phase verdict **`PASS`** (reserve `WARN` for genuinely `WEAKENED` outcomes; returning `WARN` triggers an L1 loopback to Phase 2).
+- **0 candidates survive, ≥1 weakened & salvageable**: set `overall_outcome: "WEAKENED"` and return **`WARN`** (triggers L1 → Phase 2).
+- **All candidates falsified**: set `overall_outcome: "FALSIFIED"` and return **`FAIL`** (triggers L2 elimination).
+
 ## Configuration
 
 | Parameter | Type | Default | Description |

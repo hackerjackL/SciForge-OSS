@@ -129,6 +129,7 @@ class Verdict:
         self.notes = notes
         self.cost_usd = cost_usd
         self.reason_code = reason_code
+        self._accrued = False
 
     @property
     def sev(self):
@@ -330,8 +331,13 @@ class Kernel:
                            "flags": dict(flags_doc)})
             take_lock(self.ws)
         else:
-            self.log.emit(self.rs.data.get("current_phase", "?"), "resumed",
-                          {"from": self.rs.status})
+            if self.rs.status == "paused_blocked":
+                self.log.emit(self.rs.data.get("current_phase", "?"), "resume_blocked",
+                              {"from": "paused_blocked",
+                               "reason_code": self.rs.data.get("reason_code", "")})
+            else:
+                self.log.emit(self.rs.data.get("current_phase", "?"), "resumed",
+                              {"from": self.rs.status})
 
     # ---------------- boundary: gates then commit (S04) ----------------
     def commit_boundary(self, pid: str, v: Verdict) -> dict:
@@ -412,7 +418,11 @@ class Kernel:
         if getattr(self, "_pre_final_status", None) is not None:
             del self._pre_final_status
         dur = time.time() - self.rs.data.get("phase_started_at", time.time())
-        b = accrue(self.ws, phase=pid, cost_usd=v.cost_usd, duration_s=dur)
+        if not getattr(v, "_accrued", False):
+            b = accrue(self.ws, phase=pid, cost_usd=v.cost_usd, duration_s=dur)
+            v._accrued = True
+        else:
+            b = self.budget
         br = breach(b)
         pend = self.appr.pending_records()
         self.log.emit(pid, "phase_done", {"phase": pid, "verdict": v.v, "artifacts": v.artifacts})
@@ -567,11 +577,24 @@ class Kernel:
             cmd += ["--model", host_model]
         return cmd, "claude"
 
+    def _verdict_out_path(self, pid: str) -> Path:
+        return self.ws / ".sciforge" / "host" / f"phase_{pid.replace('.', '_')}.verdict_out.json"
+
+    @staticmethod
+    def _classify_host_error(raw: str) -> str:
+        low = (raw or "").lower()
+        if "402" in low and any(tok in low for tok in ("credit", "quota", "billing", "payment")):
+            return "host_api_402"
+        if "429" in low or "rate limit" in low or "too many requests" in low:
+            return "host_api_429"
+        return "host_output_protocol"
+
     def _dispatch_host_bg(self, pid, ph, bundle: Path) -> Verdict:
         hostdir = self.ws / ".sciforge" / "host"
         hostdir.mkdir(parents=True, exist_ok=True)
         job = hostdir / f"{pid}.job.json"
         outfile = hostdir / f"{pid}.out.json"
+        vout = self._verdict_out_path(pid)
         if job.exists():
             try:
                 meta = json.loads(job.read_text())
@@ -595,24 +618,58 @@ class Kernel:
                                notes=f"{meta.get('bin')} running (pid {meta['pid']})")
             # exited (or died) — collect the result
             job.unlink()
+            raw = ""
+            cost = 0.0
+            missing_out = False
             try:
                 raw = outfile.read_text()
                 data = json.loads(_first_json(raw))
                 result = data.get("result", raw)
                 cost = float(data.get("total_cost_usd") or 0.0)  # S23 real host cost
             except FileNotFoundError:
-                return Verdict("ERROR", notes=f"{meta.get('bin')} died leaving no output")
+                missing_out = True
+                result = ""
             except json.JSONDecodeError:
                 result, cost = raw[:4000], 0.0
+            if vout.is_file():
+                try:
+                    v_file = self._parse_verdict_json(vout.read_text(errors="replace"))
+                finally:
+                    vout.unlink(missing_ok=True)
+                if v_file.v != "ERROR":
+                    v_file.cost_usd = v_file.cost_usd or cost or None
+                    self.log.emit(pid, "host_result", {
+                        "source": "verdict_out_file",
+                        "cost_usd": cost,
+                        "verdict": v_file.v,
+                    })
+                    return v_file
+            if missing_out:
+                return Verdict("ERROR", reason_code="host_no_output",
+                               notes=f"{meta.get('bin')} died leaving no output")
             v = self._parse_verdict_json(result)
+            if v.v == "ERROR" and not v.reason_code:
+                v.reason_code = self._classify_host_error(f"{raw}\n{result}")
             v.cost_usd = v.cost_usd or cost or None
-            self.log.emit(pid, "host_result", {"raw": str(result)[:2000], "cost_usd": cost})
+            self.log.emit(pid, "host_result", {
+                "raw": str(result)[:2000],
+                "cost_usd": cost,
+                "reason_code": v.reason_code,
+            })
             return v
         cmd, binname = self._host_cmd(pid, ph, bundle=bundle)
         # claude absent -> fall back to manual bundle protocol (host answers done.json)
         import shutil as _sh
         if _sh.which(cmd[0]) is None:
             return self._dispatch_host_file(pid, bundle)
+        vout.unlink(missing_ok=True)
+        try:
+            if outfile.exists() and outfile.stat().st_size > 0:
+                arch = hostdir / "archive"
+                arch.mkdir(parents=True, exist_ok=True)
+                os.replace(outfile, arch / f"{pid}.out.{int(time.time() * 1000)}.json")
+        except OSError:
+            pass
         with open(outfile, "wb") as of:
             proc = subprocess.Popen(cmd, stdout=of, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, cwd=str(self.ws),
@@ -712,19 +769,30 @@ class Kernel:
 
     def _phase_prompt(self, pid, ph, bundle: Path | None = None) -> str:
         b = bundle if bundle is not None else bundle_mod.build(self.ws, ph, self.budget)
+        vout_rel = f".sciforge/host/phase_{pid.replace('.', '_')}.verdict_out.json"
         return (f"You are executing SciForge-OSS pipeline phase {pid} ({ph['name']}) "
                 f"as the host agent. Follow the pointer-load bundle EXACTLY; read "
                 f"{b} first. Repo root: {REPO_ROOT}. Workspace: {self.ws}. "
-                f"When done, your FINAL message must be only the JSON verdict object.")
+                f"Write all scratch/temp/output files strictly inside {self.ws} "
+                f"(never create files inside {REPO_ROOT}). "
+                f"Before finishing, write the single JSON verdict object to {vout_rel} "
+                f"AND emit ONLY that JSON verdict object as your FINAL message.")
 
     @staticmethod
     def _parse_verdict_json(raw: str) -> Verdict:
-        start = raw.rfind("{")
-        # find the LAST complete JSON object
-        depth = 0; obj = None
-        for i in range(start, -1, -1):
+        # finding A15 (part 2): the host's final message is by contract a clean
+        # JSON verdict object, so parse it directly first — a real parser treats
+        # string values as opaque, so unbalanced braces in the host's prose
+        # (ideation notes, LaTeX snippets) cannot desync it the way the
+        # candidate scan's naive brace matching can.
+        try:
+            d = json.loads(raw.strip())
+            if isinstance(d, dict) and "verdict" in d:
+                return Verdict(d.get("verdict", "PASS"), d.get("artifacts", []),
+                               d.get("notes", ""), d.get("cost_usd"))
+        except Exception:
             pass
-        # simpler: try full parse, then trailing-object extraction
+        # fallback: trailing-object extraction over noisy output
         for candidate in _json_candidates(raw):
             try:
                 d = json.loads(candidate)
@@ -1571,12 +1639,19 @@ class Kernel:
             if not probe.get("fire"):
                 return self._record_loopback_decision(pid, lb, v, probe)
             return self._gated_fire(pid, lb, v, probe)
-        # 2. primary block: unchanged legacy behaviour.
+        # 2. primary block: unchanged legacy behaviour (except F2: a SURVIVE
+        #    outcome at phase 2.5 with a caveat WARN must not burn an L1 redo).
         for lb in blocks:
             if lb.get("condition"):
                 continue
             if v.v not in ("FAIL", "WARN"):
                 continue
+            if pid == "2.5" and v.v == "WARN":
+                outcome, _rec = self._falsification_record()
+                if outcome == "SURVIVE":
+                    self.log.emit(pid, "l1_skipped_survive_caveat",
+                                  {"outcome": outcome, "verdict": v.v})
+                    continue
             return self._gated_fire(pid, lb, v, {})
         return {"action": "none"}
 
@@ -2197,11 +2272,14 @@ class Kernel:
         # fires must NOT be re-dispatched — the host answer was already consumed.
         # Cache the parsed verdict on disk; resume from cache after the checkpoint.
         cache_f = self.ws / ".sciforge" / "host" / f"phase_{pid}.verdict.json"
+        from_cache = False
         if cache_f.exists():
             try:
                 d = json.loads(cache_f.read_text())
                 v = Verdict(d["verdict"], d.get("artifacts"), d.get("notes"),
                             d.get("cost_usd"), d.get("reason_code"))
+                v._accrued = True
+                from_cache = True
                 self.log.emit(pid, "verdict_cache_hit", {"from": str(cache_f.name)})
             except Exception:
                 cache_f.unlink()
@@ -2215,6 +2293,20 @@ class Kernel:
             if str(v.reason_code).startswith("await_host"):
                 time.sleep(5)  # background host job: poll throttle, no busy-wait
             return {"status": "halted", "phase": pid, "reason": v.reason_code or v.notes}
+        br_early = None
+        if not from_cache:
+            dur = max(0.0, time.time() - self.rs.data.get("phase_started_at", time.time()))
+            b_early = accrue(self.ws, phase=pid, cost_usd=v.cost_usd, duration_s=dur)
+            v._accrued = True
+            br_early = breach(b_early)
+            if br_early and v.v == "ERROR":
+                self.rs.status = "paused_blocked"
+                self.rs.update(reason_code=br_early)
+                self.rs.write()
+                self.log.emit(pid, "blocked", {"reason_code": br_early,
+                                               "api_cost_usd": b_early.get("api_cost_usd")})
+                return {"status": "blocked", "phase": pid,
+                        "reason": br_early, "reason_code": br_early}
         # ---- loop-backs (contract: Loop-Back Integrity Registry, L1-L13) ----
         # Evaluated once per boundary, BEFORE the checkpoint and before the
         # generic ERROR halt, because three of the four newly encoded loop-backs
@@ -2228,6 +2320,13 @@ class Kernel:
         # The legacy FAIL/WARN blocks (L1/L3/L5/L7/L8/L9/L10/L12) keep their
         # exact previous trigger through the same call.
         d = self.apply_loopbacks(pid, v)
+        if br_early and d["action"] in ("loopback", "exhausted"):
+            self.rs.status = "paused_blocked"
+            self.rs.update(reason_code=br_early)
+            self.rs.write()
+            self.log.emit(pid, "blocked", {"reason_code": br_early})
+            return {"status": "blocked", "phase": pid,
+                    "reason": br_early, "reason_code": br_early}
         if d["action"] == "loopback":
             if d.get("kill_path"):
                 kc = self.kill_checkpoint(pid, d.get("kill_payload") or {
@@ -2271,20 +2370,25 @@ class Kernel:
                     "reason": "loopback exhausted",
                     "reason_code": d["reason_code"], "id": d["id"]}
         if v.v == "ERROR":
+            rc = (v.reason_code
+                  if v.reason_code in ("host_api_402", "host_api_429",
+                                       "host_output_protocol", "host_no_output")
+                  else f"phase_{pid}_error")
             self.rs.status = "paused_blocked"
-            self.rs.update(reason_code=f"phase_{pid}_error")
+            self.rs.update(reason_code=rc)
             self.rs.write()
-            return {"status": "error", "phase": pid, "notes": v.notes}
+            return {"status": "error", "phase": pid, "reason_code": rc, "notes": v.notes}
         if v.v == "FAIL":
             # A failing phase with no loop-back left to fire is an unresolved
             # failure: BLOCKED + surface to the human, never a silent retry and
             # never a committed boundary.
+            rc = br_early or f"unresolved_{pid}_fail"
             self.rs.status = "paused_blocked"
-            self.rs.update(reason_code=f"unresolved_{pid}_fail")
+            self.rs.update(reason_code=rc)
             self.rs.write()
             return {"status": "blocked", "phase": pid,
-                    "reason": "loopback exhausted",
-                    "reason_code": f"unresolved_{pid}_fail"}
+                    "reason": br_early or "loopback exhausted",
+                    "reason_code": rc}
         # post-phase checkpoints (S05): advance is gated on human approval
         ck = ph.get("checkpoint_after")
         if ck and not self._checkpoint_satisfied(ck, pid):
@@ -2326,7 +2430,8 @@ class Kernel:
         """Loop boundaries until terminal. Polls (await_host) don't consume the
         step budget — max_polls caps a stuck child at ~6h (5s throttle)."""
         polls = 0
-        for _ in range(max_steps):
+        steps = 0
+        while steps < max_steps:
             r = self.step()
             if r["status"] == "halted":
                 polls += 1
@@ -2338,6 +2443,7 @@ class Kernel:
                             "notes": "host job stuck past poll cap"}
                 continue
             polls = 0
+            steps += 1
             if r["status"] in ("done", "blocked", "error", "blocked_checkpoint"):
                 return r
         return {"status": "max_steps"}
@@ -2400,22 +2506,57 @@ def _first_json(raw: str) -> str:
     """Result-bearing JSON object from host stdout. claude -p --output-format json
     writes one line, but a leading error may dump other JSON first (observed:
     {"model":...,"query_source":"sdk"} noise before the real envelope), so prefer
-    objects carrying "type":"result" / "result" / "verdict", fall back to first."""
+    objects carrying "type":"result" / "result" / "verdict", fall back to first.
+
+    The brace scan is string-literal aware (finding A15, 2026-11-29): the host's
+    final message is embedded as an escaped JSON string inside the CLI envelope,
+    and unbalanced braces in that prose (a lone "{" in ideation notes) used to
+    desync the naive depth counter — the envelope was never captured, the
+    escaped inner object was (invalid JSON), and a successful phase's verdict
+    was discarded as "no verdict JSON in host output"."""
     objs = []
-    i = 0
-    while i < len(raw):
-        if raw[i] == "{":
-            depth = 0
-            for j in range(i, len(raw)):
-                if raw[j] == "{":
-                    depth += 1
-                elif raw[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        objs.append(raw[i:j + 1])
-                        i = j
-                        break
-        i += 1
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for i, ch in enumerate(raw):
+        if esc:
+            esc = False
+            continue
+        if in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                objs.append(raw[start:i + 1])
+                start = -1
+    if not objs:
+        # pathological input (unbalanced braces outside string literals):
+        # pre-A15 naive scan as the last resort
+        i = 0
+        while i < len(raw):
+            if raw[i] == "{":
+                d = 0
+                for j in range(i, len(raw)):
+                    if raw[j] == "{":
+                        d += 1
+                    elif raw[j] == "}":
+                        d -= 1
+                        if d == 0:
+                            objs.append(raw[i:j + 1])
+                            i = j
+                            break
+            i += 1
     for o in objs:
         if '"type":"result"' in o or '"type": "result"' in o or '"result"' in o \
            or '"verdict"' in o:

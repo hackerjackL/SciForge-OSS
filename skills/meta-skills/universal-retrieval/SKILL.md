@@ -90,6 +90,7 @@ Every candidate paper **must** pass the layers below before entering the final r
 ### Layer 2: CrossRef DOI Verification (required)
 - For papers with a DOI, query `https://api.crossref.org/works/{doi}`
 - Verify: DOI resolves, title matches, at least one author matches
+- **arXiv DOIs (`10.48550/arXiv.*`)**: registered at **DataCite**, not CrossRef — verify via arXiv API (Layer 1) + `https://api.datacite.org/dois/{doi}` (or `https://doi.org/{doi}` with `Accept: application/x-bibtex`); never treat a CrossRef 404 on `10.48550/*` as a fabricated DOI
 - Status: `verified` / `unverified` / `error`
 
 ### Layer 3: Semantic Scholar Fuzzy Match (when reachable)
