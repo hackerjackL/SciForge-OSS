@@ -29,7 +29,7 @@ GRAPH_PATH = REPO_ROOT / "kernel" / "config" / "phasegraph.json"
 
 CO_SKILLS_HEADING = "## Co-skills (load these too — same pointer-load rule)"
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
-_META_KEYS = ("name", "version", "role", "description")
+_META_KEYS = ("name", "version", "role", "description", "allowed-tools", "compatibility")
 
 
 def phase_skills(phase: dict) -> list[str]:
@@ -232,8 +232,38 @@ def build(ws: Path, phase: dict, budget: dict, inputs_hint: dict | None = None) 
               f'1. Write the single JSON verdict object to `.sciforge/host/phase_{pid_safe}.verdict_out.json` BEFORE finishing.',
               '2. Also emit that same JSON object as your final message: {"verdict": "PASS|WARN|FAIL|BLOCKED|NOT_APPLICABLE",'
               ' "artifacts": ["rel/paths"], "notes": "...", "cost_usd": <host-reported optional>}']
+    sc_hint = _inner_loop_selfcheck(ws, skills[0] if skills else None)
+    if sc_hint:
+        lines += ["", "## Inner-loop self-check (run before writing verdict)", sc_hint]
     p.write_text("\n".join(lines) + "\n")
     return p
+
+
+def _inner_loop_selfcheck(ws: Path, primary_skill_rel: str | None) -> str | None:
+    """Return a single dry-run gate command for the phase's primary skill, if mapped."""
+    if not primary_skill_rel:
+        return None
+    try:
+        import sys as _sys
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in _sys.path:
+            _sys.path.insert(0, scripts_dir)
+        from _skill_selfcheck_map import MAP  # noqa: PLC0415
+    except Exception:
+        return None
+    parts = primary_skill_rel.replace("\\", "/").split("/")
+    if len(parts) >= 3 and parts[0] == "skills":
+        key = "/".join(parts[1:3])
+    else:
+        return None
+    if key not in MAP:
+        return None
+    _arts, gates = MAP[key]
+    gate_csv = ",".join(dict.fromkeys(gates))
+    if not gate_csv:
+        return None
+    return (f"Run `python3 {REPO_ROOT / 'scripts' / 'gate_all.py'} {ws} --only {gate_csv}` "
+            "before writing `verdict_out.json` to catch structural/schema defects immediately.")
 
 
 def _load(path: Path):

@@ -732,13 +732,51 @@ def _cv_verdict(cvs: list[dict]) -> str:
     return "N_A"
 
 
+def self_test() -> int:
+    """Negative-control self-test: 1 valid PASS comparison + 2 FAIL comparisons."""
+    base_good = {
+        "table_id": "t1",
+        "methods": ["ours", "base"],
+        "budget_per_method": {"ours": "2 gpu-h", "base": "2 gpu-h"},
+        "split_hash_per_method": {"ours": "sha_a", "base": "sha_a"},
+        "seed_count": 3,
+        "mean_std_reported": True,
+        "hparam_budget_per_method": {"ours": 10, "base": 10},
+        "metric_definitions": {"ours": "acc", "base": "acc"},
+        "effect_size_reported": True,
+        "ci_reported": True,
+    }
+    r_ok = check_comparison(base_good, MIN_SEEDS)
+
+    bad_seeds = {**base_good, "table_id": "t2", "seed_count": 1}
+    r_seeds = check_comparison(bad_seeds, MIN_SEEDS)
+
+    bad_split = {**base_good, "table_id": "t3",
+                 "split_hash_per_method": {"ours": "sha_a", "base": "sha_b"},
+                 "budget_per_method": {"ours": "10 gpu-h", "base": "1 gpu-h"}}
+    r_split = check_comparison(bad_split, MIN_SEEDS)
+
+    ok = (not r_ok["problems"]
+          and bool(r_seeds["problems"]) and not r_seeds["warn_only"]
+          and bool(r_split["problems"]) and not r_split["warn_only"])
+    print(json.dumps({"ok": ok, "pass_problems": len(r_ok["problems"]),
+                      "fail_seed_problems": len(r_seeds["problems"]),
+                      "fail_parity_problems": len(r_split["problems"])}))
+    return 0 if ok else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("workspace", type=Path)
+    ap.add_argument("workspace", nargs="?", type=Path)
     ap.add_argument("--write-verdict", action="store_true")
     ap.add_argument("--min-seeds", type=int, default=None,
                     help="override; default = effort-aware (lite>=2, others>=3)")
+    ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if args.workspace is None:
+        ap.error("workspace is required unless --self-test is set")
     ws = args.workspace
     comps, meta = load_ledger(ws)
     if not comps:

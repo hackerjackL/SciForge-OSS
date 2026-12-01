@@ -2,6 +2,7 @@
 name: invariant-check
 description: "Verify INV-G1 problem-anchor freeze (Q-id referenced in every downstream artifact). Phase 9. Invoke before result-to-claim to ensure the question hasn't drifted."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 stdlib (SHA-256 hash verification)."
 allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"

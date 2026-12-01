@@ -49,6 +49,7 @@ NAME_MAX_CHARS = 64
 DESC_MAX_CHARS = 1024
 COMPAT_MAX_CHARS = 500
 BODY_RECOMMENDED_LINES = 500
+BODY_MAX_BYTES = 24576
 
 # `v1.2`, `v3.10`, `v1.7.0` … anywhere in a description or a "Status (vX.Y)"
 # line. A skill description is an index, not a changelog; the package version
@@ -280,6 +281,10 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
         if compat is not None and (not isinstance(compat, str) or len(compat) > COMPAT_MAX_CHARS):
             errors.append(f"{rel}: compatibility must be a string <= {COMPAT_MAX_CHARS} chars")
 
+        allowed = fm.get("allowed-tools")
+        if allowed is not None and (not isinstance(allowed, str) or not allowed.strip()):
+            errors.append(f"{rel}: allowed-tools must be a non-empty string when declared")
+
         meta = fm.get("metadata")
         if meta is not None:
             if not isinstance(meta, dict) or not all(
@@ -295,6 +300,11 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
         if body_lines > BODY_RECOMMENDED_LINES:
             errors.append(
                 f"{rel}: body is {body_lines} lines (> {BODY_RECOMMENDED_LINES} max); split details into references/*.md"
+            )
+        body_bytes = len(body.encode("utf-8"))
+        if body_bytes > BODY_MAX_BYTES:
+            errors.append(
+                f"{rel}: body is {body_bytes} bytes (> {BODY_MAX_BYTES} byte progressive-disclosure cap); move details into references/*.md"
             )
 
         # Version drift: a `description` is an INDEX of what the skill does and

@@ -55,14 +55,18 @@
       "skill": "skills/meta-skills/domain-signature/SKILL.md",
       "mode": "OPTIONAL",
       "optional_on": "host-agent",
-      "next": "1b"
+      "next": "1b",
+      "model_tier": "fast",
+      "max_turns": 40
     },
     {
       "id": "1b",
       "name": "domain-learner",
       "skill": "skills/meta-skills/domain-learner/SKILL.md",
       "mode": "MUST",
-      "next": "4broad"
+      "next": "4broad",
+      "model_tier": "fast",
+      "max_turns": 40
     },
     {
       "id": "4broad",
@@ -74,7 +78,9 @@
         "check": "command",
         "cmd": "gap_gate"
       },
-      "next": "2"
+      "next": "2",
+      "model_tier": "fast",
+      "max_turns": 40
     },
     {
       "id": "2",
@@ -85,7 +91,9 @@
         "check": "file",
         "path": "literature/GAP_REPORT.md"
       },
-      "next": "2.5"
+      "next": "2.5",
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "2.5",
@@ -110,14 +118,18 @@
           "exhaustion": "all candidates eliminated -> BLOCKED"
         }
       ],
-      "next": "2.5b"
+      "next": "2.5b",
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "2.5b",
       "name": "engineering-grounding",
       "skill": "skills/support/adversarial-falsification/SKILL.md",
       "mode": "MUST",
-      "next": "3"
+      "next": "3",
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "3",
@@ -131,14 +143,18 @@
         "budget": 1
       },
       "next": "4targeted",
-      "checkpoint_after": "idea-pick"
+      "checkpoint_after": "idea-pick",
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "4targeted",
       "name": "retrieval-targeted-waves",
       "skill": "skills/meta-skills/universal-retrieval/SKILL.md",
       "mode": "MUST",
-      "next": "5"
+      "next": "5",
+      "model_tier": "fast",
+      "max_turns": 40
     },
     {
       "id": "5",
@@ -159,7 +175,9 @@
         "exhaustion": "BLOCKED"
       },
       "next": "6",
-      "checkpoint_after": "method-approval"
+      "checkpoint_after": "method-approval",
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "6",
@@ -191,7 +209,9 @@
           "check": "command",
           "cmd": "formal_verifier"
         }
-      ]
+      ],
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "6b",
@@ -248,7 +268,9 @@
           "check": "command",
           "cmd": "integrity_monitor"
         }
-      ]
+      ],
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "6c",
@@ -306,7 +328,9 @@
           "check": "command",
           "cmd": "s2_ladder"
         }
-      ]
+      ],
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "7",
@@ -328,7 +352,9 @@
           "op": "!=",
           "value": "FAIL"
         }
-      ]
+      ],
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "8",
@@ -369,7 +395,9 @@
           "op": "!=",
           "value": "FAIL"
         }
-      ]
+      ],
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "9",
@@ -407,7 +435,9 @@
           "check": "command",
           "cmd": "s2_ablation"
         }
-      ]
+      ],
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "11",
@@ -418,7 +448,9 @@
         "check": "command",
         "cmd": "render_audit"
       },
-      "next": "12"
+      "next": "12",
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "12",
@@ -443,7 +475,9 @@
           "check": "command",
           "cmd": "metric_unity"
         }
-      ]
+      ],
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "13",
@@ -467,7 +501,9 @@
           "cmd": "compile_audit",
           "waivable": false
         }
-      ]
+      ],
+      "model_tier": "fast",
+      "max_turns": 40
     },
     {
       "id": "14",
@@ -524,7 +560,9 @@
           "check": "command",
           "cmd": "review_gate"
         }
-      ]
+      ],
+      "model_tier": "frontier",
+      "max_turns": 90
     },
     {
       "id": "15",
@@ -545,7 +583,9 @@
           "check": "command",
           "cmd": "doi_gate"
         }
-      ]
+      ],
+      "model_tier": "fast",
+      "max_turns": 40
     },
     {
       "id": "15.5",
@@ -565,7 +605,9 @@
           "check": "command",
           "cmd": "submission_ready"
         }
-      ]
+      ],
+      "model_tier": "balanced",
+      "max_turns": 70
     },
     {
       "id": "16",
@@ -657,5 +699,16 @@
     "pivot_budget": 2,
     "kill_checkpoint_default": true,
     "loopback_budget_ownership": "Two accounting regimes, and the split is deliberate. (1) PRIVATE: L2/L4/L6/L13 count their own rounds from the event log by loopback id (L6 additionally by failure class TIMEOUT/ERROR) and never touch RUN_BUDGET.pivot_count (owned by L5 PIVOT) or RUN_BUDGET.ba_rounds_used. L13 carries budget 1 although the contract table lists '—', because the same contract's hard rule 1 forbids a budgetless loop-back and its exhaustion exit is BLOCKED; it is NOT a second BA round. (2) SHARED BA: every block declaring shared=\"ba\" (L5-KILL on pivot exhaustion or explicit kill, L7 at 6c, L9_BA at 8 after L9 exhaustion, L11 at 14) draws on the ONE globally shared pool accounted in RUN_BUDGET.ba_rounds_used/ba_rounds_max (contract hard rule 4: 'the three BA trigger points L7/L9/L11 share a total budget of <=2 rounds ... not 2 rounds each — preventing three BAs from stacking into 6 idle rounds'). A round spent by one BA trigger point is therefore visible to the others, and exhaustion exits as BA_EXHAUSTED."
-  }
+  },
+  "parallel_groups": [
+    [
+      "6a",
+      "6b"
+    ],
+    [
+      "7",
+      "8",
+      "9"
+    ]
+  ]
 }

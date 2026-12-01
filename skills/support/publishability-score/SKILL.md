@@ -2,6 +2,7 @@
 name: publishability-score
 description: "Final publishability scoring across dim1-first-axis + multi-dim. Phase 15.5. Invoke after citation-audit for the go/no-go submission verdict."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 stdlib (fairness_gate.py, submission_ready.py)."
 allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"

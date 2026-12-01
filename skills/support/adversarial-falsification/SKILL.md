@@ -2,6 +2,7 @@
 name: adversarial-falsification
 description: "Stress-test an idea's hypotheses with domain-specific failure modes + Ouroboros basic integration (D dim). Phase 2.5 (MANDATORY). Invoke after idea-discovery, before the human checkpoint."
 license: MIT
+compatibility: "Any Agent Skills host; optional Python >= 3.10 sandbox for numeric/symbolic counterexample checks."
 allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"

@@ -18,18 +18,33 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+RE_SENSITIVE_HOME_DIRS = (".ssh", ".aws", ".config", ".claude", ".gemini")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 from .gates import security_scan_script  # noqa: E402
 
 
 # ---------------- sandbox policy (S07) ----------------
-def sandbox_cmd(workspace: Path, net: bool = False) -> list[str] | None:
+def _sensitive_home_dirs(ws: Path) -> list[Path]:
+    """Sensitive user home directories that agent scripts must never read."""
+    home = Path.home().resolve()
+    ws_res = ws.resolve()
+    out: list[Path] = []
+    for name in RE_SENSITIVE_HOME_DIRS:
+        sub = (home / name).resolve()
+        if sub.exists() and sub != ws_res and not ws_res.is_relative_to(sub):
+            out.append(sub)
+    return out
+
+
+def sandbox_cmd(workspace: Path, net: bool = False, *, isolate_home: bool = True) -> list[str] | None:
     """Return a sandbox wrapper prefix, or None if no sandbox available (then WARN)."""
     sysname = platform.system()
     ws = str(workspace.resolve())
@@ -41,15 +56,19 @@ def sandbox_cmd(workspace: Path, net: bool = False) -> list[str] | None:
         # without `process-exec` the sandboxed interpreter cannot even be
         # exec'd. Both were measured on Darwin 27.0.1.
         # `sysctl-read` is required for `os.uname()`, which numpy calls at
-        # import time: without it any script that imports the scientific stack
-        # dies with PermissionError before running a line of its own code
-        # (measured on the S01 real run). It is read-only host metadata, so it
-        # widens the sandbox far less than either executing unsandboxed or
-        # denying every numpy-importing experiment.
+        # import time.
+        deny_reads = ""
+        if isolate_home:
+            sens = _sensitive_home_dirs(workspace)
+            if sens:
+                subpaths = "".join(f'(subpath "{p}")' for p in sens)
+                deny_reads = f"(deny file-read* {subpaths})"
         prof = (
             "(version 1)(allow file-read*)(allow process-fork)"
             "(allow process-exec)(allow signal)(allow sysctl-read)"
-            f"(allow file-write* (subpath \"{ws}\")(subpath \"/tmp\"))"
+            + deny_reads
+            + f"(allow file-read* (subpath \"{ws}\"))"
+            + f"(allow file-write* (subpath \"{ws}\")(subpath \"/tmp\"))"
             + ("(allow network*)" if net else "(deny network*)")
         )
         return ["sandbox-exec", "-p", prof]
@@ -57,8 +76,11 @@ def sandbox_cmd(workspace: Path, net: bool = False) -> list[str] | None:
         bwrap = shutil.which("bwrap")
         if not bwrap:
             return None
-        cmd = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-               "--bind", ws, ws, "--bind", "/tmp", "/tmp", "--unshare-pid"]
+        cmd = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        if isolate_home:
+            for sens in _sensitive_home_dirs(workspace):
+                cmd += ["--tmpfs", str(sens)]
+        cmd += ["--bind", ws, ws, "--bind", "/tmp", "/tmp", "--unshare-pid"]
         if not net:
             cmd += ["--unshare-net"]
         return cmd
@@ -120,10 +142,30 @@ def plan_device(workspace: Path, needs_gpu: bool | None = None) -> dict:
     return profile
 
 
+def _make_preexec_limits(max_cpu_s: int | None, max_mem_mb: int | None):
+    """POSIX child resource limit setter (RLIMIT_CPU everywhere; RLIMIT_AS on Linux)."""
+    if os.name != "posix" or (max_cpu_s is None and max_mem_mb is None):
+        return None
+    is_linux = platform.system() == "Linux"
+
+    def _apply() -> None:
+        import resource
+        if max_cpu_s is not None and max_cpu_s > 0:
+            lim = int(max_cpu_s)
+            resource.setrlimit(resource.RLIMIT_CPU, (lim, lim))
+        if is_linux and max_mem_mb is not None and max_mem_mb > 0:
+            bytes_lim = int(max_mem_mb) * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (bytes_lim, bytes_lim))
+
+    return _apply
+
+
 # ---------------- experiment dispatch ----------------
 def dispatch(ws: Path, script: Path, args: list[str] | None = None, *,
              background: bool = True, net: bool = False, env: dict | None = None,
-             group: str | None = None, seed: int | None = None) -> dict:
+             group: str | None = None, seed: int | None = None,
+             max_cpu_s: int | None = None, max_mem_mb: int | None = None,
+             wall_timeout_s: int | None = None) -> dict:
     """Scan-gate -> sandbox-wrap -> background (nohup, returns immediately) or foreground.
 
     STATUS contract (background-dispatch-protocol.md): per-job STATUS.json +
@@ -153,17 +195,22 @@ def dispatch(ws: Path, script: Path, args: list[str] | None = None, *,
     status = {"run_id": run_id, "script": str(script), "group": group, "seed": seed,
               "state": "running", "started_at": time.time(),
               "sandbox": bool(sb), "log": str(logdir / f"{run_id}.log")}
+    if wall_timeout_s is not None and wall_timeout_s > 0:
+        status["wall_timeout_s"] = int(wall_timeout_s)
     st_file = logdir / f"{run_id}.STATUS.json"
+    preexec = _make_preexec_limits(max_cpu_s, max_mem_mb)
     if background:
         with open(logdir / f"{run_id}.log", "wb") as lf:
             proc = subprocess.Popen(cmd, stdout=lf, stderr=lf, cwd=str(ws), env=e,
                                     stdin=subprocess.DEVNULL,
+                                    preexec_fn=preexec,
                                     start_new_session=True)  # survive kernel exit
         status["pid"] = proc.pid
     else:
         t0 = time.time()
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600,
-                              cwd=str(ws), env=e)
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=int(wall_timeout_s) if wall_timeout_s else 3600,
+                              cwd=str(ws), env=e, preexec_fn=preexec)
         status.update(state="done" if proc.returncode == 0 else "failed",
                       returncode=proc.returncode, duration_s=round(time.time() - t0, 1),
                       stdout_tail=proc.stdout[-2000:], stderr_tail=proc.stderr[-2000:])
@@ -171,24 +218,36 @@ def dispatch(ws: Path, script: Path, args: list[str] | None = None, *,
     return {"dispatched": True, **status, "sandboxed": bool(sb)}
 
 
-def group_status(ws: Path, group: str) -> dict:
+def group_status(ws: Path, group: str, *, reap_timed_out: bool = False) -> dict:
     """Aggregate STATUS.json files of one experiment group (Phase 10 contract read)."""
     runs = []
+    now = time.time()
     for f in sorted((ws / "logs").glob(f"{group}_*.STATUS.json")):
         try:
             s = json.loads(f.read_text())
         except json.JSONDecodeError:
             continue
-        # liveness check for 'running' entries whose pid died unrecorded
+        # liveness check for 'running' entries whose pid died unrecorded or timed out
         if s.get("state") == "running" and s.get("pid"):
+            pid_int = int(s["pid"])
+            alive = True
             try:
-                os.kill(int(s["pid"]), 0)
+                os.kill(pid_int, 0)
             except (ProcessLookupError, PermissionError):
+                alive = False
                 s["state"] = "exited_unrecorded"
+            wt = s.get("wall_timeout_s")
+            if alive and wt and s.get("started_at") and (now - float(s["started_at"])) > float(wt):
+                s["state"] = "timed_out"
+                if reap_timed_out:
+                    try:
+                        os.kill(pid_int, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
         runs.append(s)
-    done = [r for r in runs if r.get("state") in ("done", "failed")]
+    done = [r for r in runs if r.get("state") in ("done", "failed", "timed_out")]
     return {"group": group, "total": len(runs), "completed": len(done),
-            "failed": sum(1 for r in runs if r.get("state") == "failed"),
+            "failed": sum(1 for r in runs if r.get("state") in ("failed", "timed_out")),
             "runs": runs}
 
 

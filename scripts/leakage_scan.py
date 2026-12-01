@@ -109,12 +109,43 @@ def check_frontmatter(paper_dir: Path) -> list[dict]:
     return out
 
 
+def self_test() -> int:
+    """Negative-control self-test: 1 clean PASS + >= 2 distinct leakage FAIL cases."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        p_ok = root / "ok" / "paper"
+        p_ok.mkdir(parents=True)
+        (p_ok / "main.tex").write_text("\\section{Method}\nWe optimize a smooth objective.\n")
+        hits_ok = scan_tex_files(p_ok) + check_frontmatter(p_ok)
+
+        p_path = root / "leak_path" / "paper"
+        p_path.mkdir(parents=True)
+        (p_path / "main.tex").write_text("Scripts live in \\path{experiments/toy/run.py}.\n")
+        hits_path = scan_tex_files(p_path) + check_frontmatter(p_path)
+
+        p_fm = root / "leak_fm" / "paper"
+        p_fm.mkdir(parents=True)
+        (p_fm / "main.tex").write_text("\\author{Jane Doe}\\affiliation{Real University}\n")
+        hits_fm = scan_tex_files(p_fm) + check_frontmatter(p_fm)
+
+    ok = (len(hits_ok) == 0 and len(hits_path) >= 1 and len(hits_fm) >= 1)
+    print(json.dumps({"ok": ok, "clean_hits": len(hits_ok),
+                      "path_hits": len(hits_path), "frontmatter_hits": len(hits_fm)}))
+    return 0 if ok else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("workspace", type=Path)
+    ap.add_argument("workspace", nargs="?", type=Path)
     ap.add_argument("--write-verdict", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if args.workspace is None:
+        ap.error("workspace is required unless --self-test is set")
     ws = args.workspace
     paper = ws / "paper"
     if not paper.exists():

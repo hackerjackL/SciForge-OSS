@@ -2,6 +2,7 @@
 name: theory-derivation
 description: "SymPy symbolic derivation with step-by-step machine verification; theory-only path uses engine=manual. Phase 6. Invoke after method-registry to derive and verify the theoretical result."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 + SymPy (optional z3-solver or Lean 4 CLI)."
 allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"

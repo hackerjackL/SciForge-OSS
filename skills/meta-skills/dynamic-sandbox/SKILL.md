@@ -2,6 +2,7 @@
 name: dynamic-sandbox
 description: "Execute agent-written code in an isolated sandbox for toy experiments and numerical sanity checks. Invoke when experiment-execution or theory-derivation needs to run a script and capture structured output."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 with numpy/sympy (optional macOS sandbox-exec or Linux bwrap)."
 allowed-tools: "Read Write Bash"
 metadata:
   version: "1.8.1"

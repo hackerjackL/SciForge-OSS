@@ -2,6 +2,7 @@
 name: rebuttal
 description: "Point-by-point rebuttal / appeal letter generator: after a rejection or a review round, classify every reviewer point (experiment_redesign / pivot / kill / wording), concede what must be conceded, respond with evidence, and emit exact manuscript changes. Output: paper/REBUTTAL_LETTER.md. Invoke after reviews land or a rejection letter arrives."
 license: MIT
+compatibility: "Any Agent Skills host; reads REVIEW_STATE.json and runs experiment backfills when required."
 allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"

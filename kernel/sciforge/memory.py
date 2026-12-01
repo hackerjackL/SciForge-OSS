@@ -17,14 +17,25 @@ import re
 from pathlib import Path
 
 DIM = 256
-_TOKEN = re.compile(r"[a-z0-9]+")
+_LATIN_RE = re.compile(r"[a-z0-9_]+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _tokenize(text: str) -> list[str]:
+    """Unicode-aware tokenizer: lowercase Latin/digit words + CJK unigrams & bigrams."""
+    low = (text or "").lower()
+    toks = _LATIN_RE.findall(low)
+    for run in _CJK_RUN_RE.findall(low):
+        toks.extend(run)
+        for i in range(len(run) - 1):
+            toks.append(run[i:i + 2])
+    return toks
 
 
 def _hash_vec(text: str) -> list[float]:
     """Deterministic hashing-trick embedding (md5-based; stable across processes)."""
     v = [0.0] * DIM
-    toks = _TOKEN.findall(text.lower())
-    for t in toks:
+    for t in _tokenize(text):
         h = int(hashlib.md5(t.encode()).hexdigest()[:4], 16) % DIM
         v[h] += 1.0
     n = math.sqrt(sum(x * x for x in v)) or 1.0
@@ -161,17 +172,101 @@ def build_semantic_index(archive_dir: Path, out: Path) -> int:
     return n
 
 
-def query_facts(index: Path, text: str, k: int = 6,
-                min_sim: float = 0.12) -> list[dict]:
-    if not Path(index).exists():
+def _using_dense_model() -> bool:
+    """True only when SentenceTransformer is installed and usable."""
+    embed("")
+    return _ST_MODEL is not False and _ST_MODEL is not None
+
+
+def bm25_score(
+    query_tokens: list[str],
+    doc_tokens: list[str],
+    doc_freqs: dict[str, int],
+    n_docs: int,
+    avgdl: float,
+    *,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> float:
+    """Pure-stdlib BM25+ similarity normalized smoothly to [0, 1)."""
+    if not query_tokens or not doc_tokens or n_docs <= 0:
+        return 0.0
+    tf_map: dict[str, int] = {}
+    for tok in doc_tokens:
+        tf_map[tok] = tf_map.get(tok, 0) + 1
+    dl = len(doc_tokens)
+    denom_base = max(avgdl, 1.0)
+    raw = 0.0
+    for qt in set(query_tokens):
+        tf = tf_map.get(qt, 0)
+        if tf <= 0:
+            continue
+        df = doc_freqs.get(qt, 0)
+        # Positive Lucene-style IDF works cleanly even on N=1 indexes
+        idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+        norm_tf = (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / denom_base)))
+        raw += idf * norm_tf
+    return raw / (raw + 1.0) if raw > 0 else 0.0
+
+
+def bm25_rank(
+    rows: list[dict],
+    query_text: str,
+    *,
+    top_k: int = 8,
+    min_sim: float = 0.12,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[dict]:
+    """Rank JSONL index rows with pure-stdlib Unicode BM25 (returns copies with ``sim``)."""
+    q_toks = _tokenize(query_text)
+    if not q_toks or not rows:
         return []
-    q = embed(text)
-    scored = []
-    for line in Path(index).read_text().splitlines():
+    docs_tokens = [_tokenize(str(r.get("text") or "")) for r in rows]
+    n_docs = len(docs_tokens)
+    avgdl = sum(len(dt) for dt in docs_tokens) / max(n_docs, 1)
+    df: dict[str, int] = {}
+    for dt in docs_tokens:
+        for tok in set(dt):
+            df[tok] = df.get(tok, 0) + 1
+
+    scored: list[dict] = []
+    for row, d_toks in zip(rows, docs_tokens):
+        s = bm25_score(q_toks, d_toks, df, n_docs, avgdl, k1=k1, b=b)
+        if s >= min_sim:
+            item = {k2: v for k2, v in row.items() if k2 != "vec"}
+            item["sim"] = round(s, 3)
+            scored.append(item)
+    scored.sort(key=lambda x: (-x["sim"], str(x.get("run_id", ""))))
+    return scored[:top_k]
+
+
+def _load_jsonl_rows(index: Path) -> list[dict]:
+    rows: list[dict] = []
+    for line in Path(index).read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
         try:
             e = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(e, dict):
+            rows.append(e)
+    return rows
+
+
+def query_facts(index: Path, text: str, k: int = 6,
+                min_sim: float = 0.12) -> list[dict]:
+    if not Path(index).exists():
+        return []
+    rows = _load_jsonl_rows(Path(index))
+    if not rows:
+        return []
+    if not _using_dense_model() and all("text" in r for r in rows):
+        return bm25_rank(rows, text, top_k=k, min_sim=min_sim)
+    q = embed(text)
+    scored = []
+    for e in rows:
         s = cosine(q, e.get("vec", []))
         if s >= min_sim:
             scored.append({k2: v for k2, v in e.items() if k2 != "vec"}
@@ -192,22 +287,23 @@ def default_index_path() -> Path:
 
 
 def query(index: Path, text: str, k: int = 8, min_sim: float = 0.12) -> list[dict]:
-    """Top-k cosine hits. min_sim default 0.12 (v1.7.1): hashing-trick BoW over
-    short lesson texts yields genuinely low cosines (0.1-0.3 for on-topic
-    hits); a 0.3 floor returned nothing on real archives."""
+    """Top-k hit retrieval: Unicode BM25 in stdlib mode, cosine when dense encoder present."""
     if not Path(index).exists():
         return []
+    rows = _load_jsonl_rows(Path(index))
+    if not rows:
+        return []
+    if not _using_dense_model() and all("text" in r for r in rows):
+        hits = bm25_rank(rows, text, top_k=k, min_sim=min_sim)
+        for h in hits:
+            h["vec"] = None
+        return hits
     q = embed(text)
     scored = []
-    with open(index) as f:
-        for line in f:
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            s = cosine(q, e["vec"])
-            if s >= min_sim:
-                scored.append({**e, "sim": round(s, 3), "vec": None})
+    for e in rows:
+        s = cosine(q, e.get("vec", []))
+        if s >= min_sim:
+            scored.append({**e, "sim": round(s, 3), "vec": None})
     scored.sort(key=lambda x: -x["sim"])
     return scored[:k]
 

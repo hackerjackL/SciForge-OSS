@@ -2,6 +2,7 @@
 name: logic-verification
 description: "6-dimension logical consistency audit + 20-category issue taxonomy + acceptance gate (zero FATAL/CRITICAL). Phase 8. Invoke to rigorously verify a derivation/argument/proof."
 license: MIT
+compatibility: "Any Agent Skills host; reads derivations/results; optional Python >= 3.10 scripts/gate_all.py."
 allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"

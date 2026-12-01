@@ -2,6 +2,7 @@
 name: leakage-audit
 description: "Structural audit for Type I logic gaps + Type IV empirical escape (verification contradicts premise). Phase 7. Invoke after method-registry, before paper-writing. Does NOT run code (structural only)."
 license: MIT
+compatibility: "Any Agent Skills host; read-only static inspection over code, splits, and derivations."
 allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"

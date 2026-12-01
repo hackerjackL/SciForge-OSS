@@ -2,6 +2,7 @@
 name: domain-signature
 description: "Fast-path rule-based domain signature hint — Phase 1a (OPTIONAL). Writes domain-signature-hint.json consumed only by domain-learner as a prior. Invoke for cold-start domain detection when literature is sparse."
 license: MIT
+compatibility: "Any Agent Skills host; pure Markdown/JSON rules (no external runtime deps)."
 allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"

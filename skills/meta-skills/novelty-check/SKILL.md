@@ -2,6 +2,7 @@
 name: novelty-check
 description: "4-axis idea elimination (novelty×0.45 + feasibility×0.25 + relevance×0.15 + EG×0.15) + frontier-gap analysis (FRONTIER_GAP.md + FRONTIER_MAP.json). Phase 3. Invoke to converge the DAG to one survivor."
 license: MIT
+compatibility: "Any Agent Skills host; reads literature/GAP_REPORT.md and optionally runs Elo/proximity ranking."
 allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"
@@ -172,6 +173,12 @@ If no idea passes:
 3. If still no survivor → return `BLOCKED` (requires human intervention)
 
 ### Step 5: Write DAG State
+
+### Pairwise Debate Tournament & Proximity Clustering (Co-Scientist Extension)
+When `≥ 3` candidates pass the pre-screen, prefer pairwise head-to-head debate over noisy raw scalar thresholds:
+1. Run `proximity_clusters()` / `deduplicate_clusters()` (`kernel/sciforge/s2/ideas.py`) to prevent near-duplicate variants from crowding out diversity.
+2. Run Swiss-system head-to-head comparisons (`swiss_pairings()` + `elo_ratings()`) asking only *"Which candidate has stronger falsifiable mechanism and frontier delta?"*.
+3. Persist recurring falsification issues via `write_meta_critique()` (`.sciforge/audits/META_CRITIQUE.json`) so any Phase 2 loopback avoids repeating them.
 
 ```json
 {

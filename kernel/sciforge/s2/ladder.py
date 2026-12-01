@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 from pathlib import Path
 
 SCHEMA_VERSION = "1.0"
@@ -77,6 +78,59 @@ def _finite_float(val) -> float | None:
     return x if math.isfinite(x) else None
 
 
+def _finite_seed_list(raw) -> list[float] | None:
+    if not isinstance(raw, list) or not raw:
+        return None
+    out: list[float] = []
+    for item in raw:
+        val = _finite_float(item)
+        if val is None:
+            return None
+        out.append(val)
+    return out
+
+
+def paired_bootstrap_ci(
+    baseline_seeds: list[float],
+    candidate_seeds: list[float],
+    *,
+    direction: str = "maximize",
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> dict:
+    """Deterministic paired bootstrap over matched per-seed evaluations.
+
+    Positive ``diff`` always indicates improvement in ``direction``:
+    ``candidate - baseline`` for ``maximize``, ``baseline - candidate`` for ``minimize``.
+    """
+    n = len(baseline_seeds)
+    if n == 0 or n != len(candidate_seeds):
+        raise ValueError("baseline_seeds and candidate_seeds must have identical non-zero length")
+    sign = 1.0 if direction == "maximize" else -1.0
+    diffs = [sign * (float(c) - float(b)) for b, c in zip(baseline_seeds, candidate_seeds)]
+    mean_diff = sum(diffs) / n
+    wins = sum(1 for d in diffs if d > 0)
+    rng = random.Random(seed)
+    boot_means: list[float] = []
+    for _ in range(max(100, int(n_boot))):
+        sample = [diffs[rng.randrange(n)] for _ in range(n)]
+        boot_means.append(sum(sample) / n)
+    boot_means.sort()
+    lo_idx = max(0, min(len(boot_means) - 1, int(math.floor((alpha / 2.0) * len(boot_means)))))
+    hi_idx = max(0, min(len(boot_means) - 1, int(math.ceil((1.0 - alpha / 2.0) * len(boot_means)) - 1)))
+    ci_low = boot_means[lo_idx]
+    ci_high = boot_means[hi_idx]
+    return {
+        "n_seeds": n,
+        "mean_diff": round(mean_diff, 6),
+        "ci_low": round(ci_low, 6),
+        "ci_high": round(ci_high, 6),
+        "win_rate": round(wins / n, 4),
+        "significant": bool(mean_diff > 0 and ci_low > 0),
+    }
+
+
 def validate(doc: dict, *, require_promoted: bool = False) -> list[str]:
     """Structural + semantic problems in an S2_LADDER document (empty = OK)."""
     problems: list[str] = []
@@ -130,6 +184,17 @@ def validate(doc: dict, *, require_promoted: bool = False) -> list[str]:
                 f"baseline {bv} (direction={direction})")
         if fullset.get("verified") is not True:
             problems.append("critic=GOOD but fullset.verified is not true")
+        b_seeds = _finite_seed_list(base_obj.get("seeds"))
+        c_seeds = _finite_seed_list(cand_obj.get("seeds"))
+        if (b_seeds is not None and c_seeds is not None
+                and len(b_seeds) >= 3 and len(b_seeds) == len(c_seeds)
+                and not critic.get("stat_override")):
+            stat = paired_bootstrap_ci(b_seeds, c_seeds, direction=direction)
+            if not stat["significant"]:
+                problems.append(
+                    f"critic=GOOD but multi-seed 95% bootstrap CI {stat['ci_low']}..{stat['ci_high']} "
+                    "includes zero/regression (noisy improvement cannot promote without stat_override)"
+                )
 
     # arithmetic honesty: stated relative gain must match the full-set numbers
     stated = doc.get("relative_gain_pct")

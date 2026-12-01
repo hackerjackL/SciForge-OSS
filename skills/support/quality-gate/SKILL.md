@@ -2,6 +2,7 @@
 name: quality-gate
 description: "Final pre-writing gate checking all upstream audits passed before paper-writing finalizes. Phase 12 boundary. Invoke to enforce the quality floor before the manuscript is sealed."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 stdlib (reads upstream verdict files)."
 allowed-tools: "Read Grep Glob"
 metadata:
   version: "1.8.1"

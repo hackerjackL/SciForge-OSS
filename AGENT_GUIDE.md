@@ -266,6 +266,15 @@ But the **canonical** workflow is the full 26-node orchestrator loop — partial
 
 ---
 
+## Kernel Control Plane & Standard-Skill Hardening
+
+- **Standard Skill Budgets (`scripts/skills_tool.py`)**: every `SKILL.md` across the 29 manifests obeys `agentskills.io` frontmatter (`name`, `description`, `license`, `compatibility`, optional `allowed-tools`, `metadata`), stays `<= 500` body lines and `<= 24 KB` bytes via local `references/*.md` progressive disclosure, and keeps `.agents/skills/` + `.atomcode/skills/` synced.
+- **Tiered Host Dispatch & Guardrails ([`kernel/sciforge/dispatch.py`](kernel/sciforge/dispatch.py))**: `kernel/config/phasegraph.json` assigns `model_tier` (`fast` / `balanced` / `frontier`) and `max_turns` per phase, derives `--allowedTools` from each skill's frontmatter, supports `SCIFORGE_HOST_MODEL_{FAST,BALANCED,FRONTIER}` + optional `--max-turns`/`--max-budget-usd` guardrails, and checks stalled outputs (`check_host_stall`).
+- **String-Aware Verdict IO & Modular DAG ([`kernel/sciforge/verdict_io.py`](kernel/sciforge/verdict_io.py), [`kernel/sciforge/dag.py`](kernel/sciforge/dag.py))**: all JSON extractions (`pipeline`, `evolve`, `evolve_cli`, `review`) skip braces inside JSON string literals; `PhaseGraph` also exposes opt-in `parallel_groups` (`[6a, 6b]` on hybrid, `[7, 8, 9]` audits) executable via `Kernel.run_parallel_group()`.
+- **Co-Scientist, AlphaEvolve & Verifier Probes**: [`kernel/sciforge/s2/ideas.py`](kernel/sciforge/s2/ideas.py) provides proximity clustering, Swiss-system Elo tournament ranking, and `META_CRITIQUE.json`; [`kernel/sciforge/s2/ladder.py`](kernel/sciforge/s2/ladder.py) enforces paired-bootstrap multi-seed significance when `seeds` arrays are supplied; [`kernel/sciforge/s2/archive.py`](kernel/sciforge/s2/archive.py) provides MAP-Elites Pareto candidate archiving; [`kernel/sciforge/memory.py`](kernel/sciforge/memory.py) uses Unicode English+CJK BM25; [`kernel/sciforge/execution.py`](kernel/sciforge/execution.py) blocks sensitive `$HOME` reads in sandbox and supports `wall_timeout_s`/`RLIMIT_CPU`; core gate scripts carry `--self-test` negative-control probes wired into `scripts/ci_check.py`.
+
+---
+
 ## See Also
 
 - [`SKILL.md`](SKILL.md) — root `agentskills.io` package manifest (`sciforge skills check|sync|export` validates spec compliance, keeps `.agents/skills/` & `.atomcode/skills/` synced, and exports standalone self-contained single/multi-skill packages)

@@ -2,6 +2,7 @@
 name: kill-argument
 description: "Adversarial attack-defense self-review: write the single strongest 200-word rejection, then defend point-by-point and surface load-bearing unresolved issues. Phase 14 sub-step. Invoke after stable score, before submission/rebuttal."
 license: MIT
+compatibility: "Any Agent Skills host; pure Markdown/JSON reasoning (reads upstream verdict/experiment artifacts)."
 allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"

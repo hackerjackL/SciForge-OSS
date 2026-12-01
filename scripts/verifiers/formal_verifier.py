@@ -230,7 +230,7 @@ def verify_spec(spec: dict[str, Any], *, backend: str = "auto",
 
 
 def self_test() -> dict[str, Any]:
-    """Built-in verification self-test: valid identity PASS + broken identity FAIL."""
+    """Built-in verification self-test: valid PASS + >= 2 distinct FAIL probes."""
     avail = available_backends()
     pass_case = verify_spec({
         "obligations": [
@@ -240,23 +240,31 @@ def self_test() -> dict[str, Any]:
              "lhs": "(a - b)*(a + b)", "rhs": "a**2 - b**2"},
         ]
     }, backend="sympy")
-    fail_case = verify_spec({
+    fail_identity = verify_spec({
         "obligations": [
             {"id": "bad_identity", "symbols": ["x", "y"],
              "lhs": "(x + y)**2", "rhs": "x**2 + y**2"},
         ]
     }, backend="sympy")
+    fail_malformed = verify_spec({
+        "obligations": [
+            {"id": "malformed_expr", "symbols": ["x"], "expr": "1 / ("},
+        ]
+    }, backend="sympy")
     missing_z3 = verify_spec({"obligations": [{"id": "s", "smt2": "(check-sat)"}]}, backend="z3")
     ok = (
         pass_case["verdict"] == "PASS"
-        and fail_case["verdict"] == "FAIL"
+        and fail_identity["verdict"] == "FAIL"
+        and fail_malformed["verdict"] == "FAIL"
         and (avail["z3"] or missing_z3["verdict"] == "NOT_APPLICABLE")
     )
     return {
         "ok": ok,
         "available_backends": avail,
         "pass_case_verdict": pass_case["verdict"],
-        "fail_case_verdict": fail_case["verdict"],
+        "fail_case_verdict": fail_identity["verdict"],
+        "fail_identity_verdict": fail_identity["verdict"],
+        "fail_malformed_verdict": fail_malformed["verdict"],
         "z3_probe_verdict": missing_z3["verdict"],
     }
 

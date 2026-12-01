@@ -23,16 +23,20 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import bundle as bundle_mod
+from . import dispatch as dispatch_mod
 from . import gates as gates_mod
+from . import verdict_io
 from .approvals import Approvals, accrue, breach, init_budget, underuse
+from .dag import GRAPH_PATH, PhaseGraph
 from .state import EventLog, RunState, recover, release_lock, take_lock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GRAPH_PATH = REPO_ROOT / "kernel" / "config" / "phasegraph.json"
 
 # verdict severity order (worst wins) — assurance-contract.md
 SEV = {"ERROR": 6, "BLOCKED": 5, "FAIL": 4, "WARN": 3, "NOT_APPLICABLE": 2, "PASS": 1}
@@ -100,25 +104,6 @@ REGISTRY_LOCK_RELS = (".sciforge/verdicts/REGISTRY_HASH.txt",
 REGISTRY_DOC_REL = "methods/METHOD_REGISTRY.md"
 KILL_ARGUMENT_REL = ".sciforge/verdicts/KILL_ARGUMENT.json"
 REVIEW_STATE_REL = ".sciforge/verdicts/REVIEW_STATE.json"
-
-
-class PhaseGraph:
-    def __init__(self, path: Path = GRAPH_PATH):
-        self.spec = json.loads(Path(path).read_text())
-        self.phases = {p["id"]: p for p in self.spec["phases"]}
-        self.order = [p["id"] for p in self.spec["phases"]]
-
-    def nxt(self, pid: str, routing: dict | None) -> str | None:
-        p = self.phases[pid]
-        if "next_by_route" in p:
-            route = (routing or {}).get("route", "experiment-first")
-            return p["next_by_route"].get(route, p["next_by_route"].get("theory-only"))
-        nxt = p.get("next")
-        return None if nxt == "DONE" else nxt
-
-    @property
-    def limits(self):
-        return self.spec["effort_limits"]
 
 
 class Verdict:
@@ -537,6 +522,11 @@ class Kernel:
                             f"[{h.get('run_id')}] {h['text'][:160]}" for h in hits)}
             except Exception:
                 hints = None
+        if pid == "2":
+            mc_path = self.ws / ".sciforge" / "audits" / "META_CRITIQUE.json"
+            if mc_path.is_file():
+                hints = hints or {}
+                hints["meta_critique"] = str(mc_path.relative_to(self.ws))
         # Loop-backs must change state (Loop-Back discipline rule 2): a phase
         # re-entered by L2/L4/L6/L13 is told, in its own bundle, what the
         # previous attempt left behind — so "re-run the same input unchanged"
@@ -563,31 +553,14 @@ class Kernel:
     # a re-launched kernel adopts its result from the outfile).
     def _host_cmd(self, pid: str, ph: dict, bundle: Path | None = None) -> tuple[list[str], str]:
         prompt = self._phase_prompt(pid, ph, bundle=bundle)
-        if ph.get("_host") == "codex":
-            return ["codex", "exec", prompt], "codex"
-        cmd = ["claude", "-p", prompt, "--output-format", "json",
-               "--allowedTools", "Read,Write,Edit,Bash(python3:*),Bash(python:*)",
-               "--add-dir", str(self.ws)]
-        # claude CLI accepts only its own aliases (sonnet/opus/…); a gateway model
-        # id like ANTHROPIC_MODEL="qwen…[1m]" is NOT a valid --model value and the
-        # host claude already resolves its backend via its own config. Pass
-        # --model only for an explicit SCIFORGE_HOST_MODEL override.
-        host_model = os.environ.get("SCIFORGE_HOST_MODEL")
-        if host_model:
-            cmd += ["--model", host_model]
-        return cmd, "claude"
+        return dispatch_mod.build_host_cmd(pid, ph, prompt, self.ws, budget=self.budget)
 
     def _verdict_out_path(self, pid: str) -> Path:
         return self.ws / ".sciforge" / "host" / f"phase_{pid.replace('.', '_')}.verdict_out.json"
 
     @staticmethod
     def _classify_host_error(raw: str) -> str:
-        low = (raw or "").lower()
-        if "402" in low and any(tok in low for tok in ("credit", "quota", "billing", "payment")):
-            return "host_api_402"
-        if "429" in low or "rate limit" in low or "too many requests" in low:
-            return "host_api_429"
-        return "host_output_protocol"
+        return verdict_io.classify_host_error(raw)
 
     def _dispatch_host_bg(self, pid, ph, bundle: Path) -> Verdict:
         hostdir = self.ws / ".sciforge" / "host"
@@ -612,6 +585,16 @@ class Kernel:
                 self.log.emit(pid, "host_timeout", {"pid": meta["pid"], "cap_s": cap})
                 return Verdict("ERROR", reason_code=f"host_timeout:{pid}",
                                notes=f"{meta.get('bin')} exceeded {cap}s on phase {pid}; killed")
+            stalled, stall_reason = dispatch_mod.check_host_stall(meta, outfile, vout)
+            if alive and stalled:
+                try:
+                    os.kill(int(meta["pid"]), 9)
+                except ProcessLookupError:
+                    pass
+                job.unlink()
+                self.log.emit(pid, "host_stall", {"pid": meta["pid"], "reason": stall_reason})
+                return Verdict("ERROR", reason_code=f"host_stall:{pid}",
+                               notes=f"{meta.get('bin')} stalled on phase {pid}: {stall_reason}")
             if alive:
                 self.log.emit(pid, "host_running", {"pid": meta["pid"], "since": meta["started_at"]})
                 return Verdict("BLOCKED", reason_code=f"await_host:{pid}",
@@ -780,27 +763,10 @@ class Kernel:
 
     @staticmethod
     def _parse_verdict_json(raw: str) -> Verdict:
-        # finding A15 (part 2): the host's final message is by contract a clean
-        # JSON verdict object, so parse it directly first — a real parser treats
-        # string values as opaque, so unbalanced braces in the host's prose
-        # (ideation notes, LaTeX snippets) cannot desync it the way the
-        # candidate scan's naive brace matching can.
-        try:
-            d = json.loads(raw.strip())
-            if isinstance(d, dict) and "verdict" in d:
-                return Verdict(d.get("verdict", "PASS"), d.get("artifacts", []),
-                               d.get("notes", ""), d.get("cost_usd"))
-        except Exception:
-            pass
-        # fallback: trailing-object extraction over noisy output
-        for candidate in _json_candidates(raw):
-            try:
-                d = json.loads(candidate)
-                if isinstance(d, dict) and "verdict" in d:
-                    return Verdict(d.get("verdict", "PASS"), d.get("artifacts", []),
-                                   d.get("notes", ""), d.get("cost_usd"))
-            except Exception:
-                continue
+        d = verdict_io.parse_verdict_dict(raw)
+        if d is not None:
+            return Verdict(d.get("verdict", "PASS"), d.get("artifacts", []),
+                           d.get("notes", ""), d.get("cost_usd"))
         return Verdict("ERROR", notes=f"no verdict JSON in host output: {raw[:200]}")
 
     # ---------------- checkpoints & kill ----------------
@@ -2426,6 +2392,45 @@ class Kernel:
         return {"status": "gate_fail", "phase": pid,
                 "failed_gates": b.get("failed", [])}
 
+    def run_parallel_group(self, pids: list[str], *, max_workers: int = 3) -> dict[str, Verdict]:
+        """Execute independent phases concurrently under a thread-safe lock.
+
+        Each phase still validates and writes its own artifacts/verdicts; state
+        file updates (`RunState`, `EventLog`) are serialized via a re-entrant lock
+        while actual phase execution / I/O runs concurrently.
+        """
+        if not pids:
+            return {}
+        state_lock = threading.RLock()
+        results: dict[str, Verdict] = {}
+
+        def _exec_one(pid: str) -> tuple[str, Verdict]:
+            ph = self.graph.phases[pid]
+            with state_lock:
+                self.log.emit(pid, "parallel_phase_started", {"group": list(pids)})
+            if ph.get("kernel_native"):
+                with state_lock:
+                    return pid, self._native(pid, ph)
+            host = self.rs.data.get("host", "manual")
+            with state_lock:
+                b = self.budget
+                bundle = bundle_mod.build(self.ws, ph, b)
+            if host == "mock":
+                v = self._dispatch_mock(pid, ph, bundle)
+            elif host in ("claude", "codex"):
+                ph_copy = dict(ph, _host=host)
+                v = self._dispatch_host_bg(pid, ph_copy, bundle)
+            else:
+                v = self._dispatch_host_file(pid, bundle)
+            with state_lock:
+                self.log.emit(pid, "parallel_phase_finished", {"verdict": v.v})
+            return pid, v
+
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(pids))) as ex:
+            for pid, v in ex.map(_exec_one, pids):
+                results[pid] = v
+        return results
+
     def run(self, max_steps: int = 400, max_polls: int = 4320) -> dict:
         """Loop boundaries until terminal. Polls (await_host) don't consume the
         step budget — max_polls caps a stuck child at ~6h (5s throttle)."""
@@ -2484,81 +2489,10 @@ def _tail(p: Path, n: int) -> str:
 
 
 def _json_candidates(raw: str):
-    """Extract balanced JSON objects from noisy text (host prose + code block)."""
-    i = 0; out = []
-    while i < len(raw):
-        if raw[i] == "{":
-            depth = 0
-            for j in range(i, len(raw)):
-                if raw[j] == "{":
-                    depth += 1
-                elif raw[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        out.append(raw[i:j + 1])
-                        i = j
-                        break
-        i += 1
-    return reversed(out)
+    """Extract balanced JSON objects from noisy text (string-literal-aware)."""
+    return reversed(verdict_io.balanced_json_objects(raw))
 
 
 def _first_json(raw: str) -> str:
-    """Result-bearing JSON object from host stdout. claude -p --output-format json
-    writes one line, but a leading error may dump other JSON first (observed:
-    {"model":...,"query_source":"sdk"} noise before the real envelope), so prefer
-    objects carrying "type":"result" / "result" / "verdict", fall back to first.
-
-    The brace scan is string-literal aware (finding A15, 2026-11-29): the host's
-    final message is embedded as an escaped JSON string inside the CLI envelope,
-    and unbalanced braces in that prose (a lone "{" in ideation notes) used to
-    desync the naive depth counter — the envelope was never captured, the
-    escaped inner object was (invalid JSON), and a successful phase's verdict
-    was discarded as "no verdict JSON in host output"."""
-    objs = []
-    depth = 0
-    start = -1
-    in_str = False
-    esc = False
-    for i, ch in enumerate(raw):
-        if esc:
-            esc = False
-            continue
-        if in_str:
-            if ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-            if depth == 0:
-                objs.append(raw[start:i + 1])
-                start = -1
-    if not objs:
-        # pathological input (unbalanced braces outside string literals):
-        # pre-A15 naive scan as the last resort
-        i = 0
-        while i < len(raw):
-            if raw[i] == "{":
-                d = 0
-                for j in range(i, len(raw)):
-                    if raw[j] == "{":
-                        d += 1
-                    elif raw[j] == "}":
-                        d -= 1
-                        if d == 0:
-                            objs.append(raw[i:j + 1])
-                            i = j
-                            break
-            i += 1
-    for o in objs:
-        if '"type":"result"' in o or '"type": "result"' in o or '"result"' in o \
-           or '"verdict"' in o:
-            return o
-    return objs[0] if objs else raw
+    """Result-bearing JSON object from host stdout (delegated to verdict_io)."""
+    return verdict_io.first_json(raw)

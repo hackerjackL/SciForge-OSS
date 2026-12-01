@@ -2,6 +2,7 @@
 name: dynamic-tooling
 description: "Build custom ad-hoc tools (parsers, converters, small CLIs) the agent needs mid-run that aren't pre-provided. Invoke when no existing tool fits a pipeline step."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 stdlib (workspace-scoped src/ or experiments/ modules)."
 allowed-tools: "Read Write Edit Bash Grep Glob"
 metadata:
   version: "1.8.1"

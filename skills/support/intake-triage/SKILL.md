@@ -2,6 +2,7 @@
 name: intake-triage
 description: "Flexible user-intake triage: the user may hand over ANY combination — a bare question, a draft manuscript, code, data, experiment results, logs, a target venue, formatting demands — and the run adapts instead of refusing. Produces INTAKE_MANIFEST.json (what arrived, what is trusted, which phases are inherited vs re-run) and routes the pipeline accordingly. Phase 0 companion; never gates, only plans."
 license: MIT
+compatibility: "Any Agent Skills host; Python >= 3.10 stdlib (scripts/intake_triage.py)."
 allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"

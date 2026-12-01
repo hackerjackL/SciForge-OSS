@@ -2,6 +2,7 @@
 name: ablation-planner
 description: "Plan 5–6 component ablations and evaluate strict improvement monotonically before claiming results at Phase 10. Invoke before result-to-claim."
 license: MIT
+compatibility: "Any Agent Skills host; optional Python >= 3.10 stdlib gate scripts/s2_ablation_gate.py."
 allowed-tools: "Read Write Edit Grep Glob"
 metadata:
   version: "1.8.1"

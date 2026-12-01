@@ -60,6 +60,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import verdict_io as _verdict_io
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -499,27 +501,8 @@ class HybridDomain(Domain):
 
 
 def _balanced_obj(raw: str) -> str:
-    """First complete top-level JSON object (models often prefix with prose,
-    or emit an empty {} shell before the real payload — prefer score-bearing)."""
-    objs = []
-    i = 0
-    while i < len(raw):
-        if raw[i] == "{":
-            depth = 0
-            for j in range(i, len(raw)):
-                if raw[j] == "{":
-                    depth += 1
-                elif raw[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        objs.append(raw[i:j + 1])
-                        i = j
-                        break
-        i += 1
-    for o in objs:
-        if '"score"' in o:
-            return o
-    return objs[0] if objs else raw
+    """First complete top-level JSON object (string-literal-aware scan)."""
+    return _verdict_io.first_json(raw, preferred_keys=("score",))
 
 
 # ---------------- pre-flight probe (S13) ----------------

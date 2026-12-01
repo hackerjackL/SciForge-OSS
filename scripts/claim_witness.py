@@ -447,12 +447,69 @@ def check(ws: Path) -> dict:
     }
 
 
+def self_test() -> int:
+    """Negative-control self-test: 1 PASS + 2 distinct FAIL cases."""
+    import tempfile
+    sent = "Every tested configuration strictly improves over baseline across all seeds."
+    h = _sha(sent)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # 1. Valid PASS fixture
+        ws_ok = root / "ok"
+        (ws_ok / "paper" / "sections").mkdir(parents=True)
+        (ws_ok / ".sciforge" / "verdicts").mkdir(parents=True)
+        (ws_ok / "results").mkdir()
+        (ws_ok / "paper" / "sections" / "5_results.tex").write_text(sent + "\n")
+        (ws_ok / "results" / "metrics.json").write_text(json.dumps({"deltas": [0.1, 0.2, 0.3]}))
+        (ws_ok / ".sciforge" / "verdicts" / "CLAIM_WITNESS.json").write_text(json.dumps({"witnesses": [{
+            "sha256": h, "kind": "empirical", "artifact": "results/metrics.json",
+            "field": "deltas[*]", "check": "all_positive", "expected": True,
+        }]}))
+        r_ok = check(ws_ok)
+
+        # 2. Negative FAIL: evidence refutes witness
+        ws_ref = root / "refuted"
+        (ws_ref / "paper" / "sections").mkdir(parents=True)
+        (ws_ref / ".sciforge" / "verdicts").mkdir(parents=True)
+        (ws_ref / "results").mkdir()
+        (ws_ref / "paper" / "sections" / "5_results.tex").write_text(sent + "\n")
+        (ws_ref / "results" / "metrics.json").write_text(json.dumps({"deltas": [0.1, -0.05]}))
+        (ws_ref / ".sciforge" / "verdicts" / "CLAIM_WITNESS.json").write_text(json.dumps({"witnesses": [{
+            "sha256": h, "kind": "empirical", "artifact": "results/metrics.json",
+            "field": "deltas[*]", "check": "all_positive", "expected": True,
+        }]}))
+        r_ref = check(ws_ref)
+
+        # 3. Negative FAIL: missing artifact / unknown check
+        ws_bad = root / "bad_check"
+        (ws_bad / "paper" / "sections").mkdir(parents=True)
+        (ws_bad / ".sciforge" / "verdicts").mkdir(parents=True)
+        (ws_bad / "results").mkdir()
+        (ws_bad / "paper" / "sections" / "5_results.tex").write_text(sent + "\n")
+        (ws_bad / "results" / "metrics.json").write_text(json.dumps({"deltas": [0.1]}))
+        (ws_bad / ".sciforge" / "verdicts" / "CLAIM_WITNESS.json").write_text(json.dumps({"witnesses": [{
+            "sha256": h, "kind": "empirical", "artifact": "results/metrics.json",
+            "field": "deltas[*]", "check": "invented_check_xyz", "expected": True,
+        }]}))
+        r_bad = check(ws_bad)
+
+    ok = (r_ok["verdict"] == "PASS" and r_ref["verdict"] == "FAIL" and r_bad["verdict"] == "FAIL")
+    print(json.dumps({"ok": ok, "pass": r_ok["verdict"],
+                      "fail_refuted": r_ref["verdict"], "fail_unknown_check": r_bad["verdict"]}))
+    return 0 if ok else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("workspace", type=Path)
+    ap.add_argument("workspace", nargs="?", type=Path)
     ap.add_argument("--write-verdict", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if args.workspace is None:
+        ap.error("workspace is required unless --self-test is set")
     doc = check(args.workspace)
     if args.json:
         print(json.dumps(doc, indent=2, ensure_ascii=False))

@@ -126,22 +126,12 @@ class MutationParseError(ValueError):
         super().__init__(f"{reason}: {detail}" if detail else reason)
 
 
+from . import verdict_io as _verdict_io
+
+
 def _balanced_objects(raw: str):
     """Yield every balanced top-level-candidate {...} span, in text order."""
-    i = 0
-    while i < len(raw):
-        if raw[i] == "{":
-            depth = 0
-            for j in range(i, len(raw)):
-                if raw[j] == "{":
-                    depth += 1
-                elif raw[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        yield raw[i:j + 1]
-                        i = j
-                        break
-        i += 1
+    yield from _verdict_io.balanced_json_objects(raw)
 
 
 def _extract_patch_payload(raw: str) -> dict:

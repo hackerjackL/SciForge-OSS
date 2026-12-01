@@ -197,13 +197,52 @@ def check(ws: Path, offline: bool = False) -> tuple[list[str], dict]:
     return problems, {"status": "FAIL" if problems else "PASS", **stats}
 
 
+def self_test() -> int:
+    """Offline negative-control self-test: 1 valid PASS + 2 distinct FAIL cases."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        ws_ok = root / "ok"
+        (ws_ok / "literature").mkdir(parents=True)
+        (ws_ok / "literature" / "references.bib").write_text(
+            "@article{a2024, title={Valid}, doi={10.1000/xyz123}}\n"
+        )
+        probs_ok, st_ok = check(ws_ok, offline=True)
+
+        ws_missing = root / "missing_doi"
+        (ws_missing / "literature").mkdir(parents=True)
+        (ws_missing / "literature" / "references.bib").write_text(
+            "@article{b2024, title={Missing DOI}}\n"
+        )
+        probs_m, st_m = check(ws_missing, offline=True)
+
+        ws_bad = root / "bad_doi"
+        (ws_bad / "literature").mkdir(parents=True)
+        (ws_bad / "literature" / "references.bib").write_text(
+            "@article{c2024, title={Bad Syntax}, doi={not-a-doi}}\n"
+        )
+        probs_b, st_b = check(ws_bad, offline=True)
+
+    ok = (st_ok["status"] == "PASS" and not probs_ok
+          and st_m["status"] == "FAIL" and len(probs_m) >= 1
+          and st_b["status"] == "FAIL" and len(probs_b) >= 1)
+    print(json.dumps({"ok": ok, "pass": st_ok["status"],
+                      "fail_missing": st_m["status"], "fail_syntax": st_b["status"]}))
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("workspace", type=Path)
+    ap.add_argument("workspace", nargs="?", type=Path)
     ap.add_argument("--offline", action="store_true",
                     help="structure-only (DOI presence), no network resolution")
     ap.add_argument("--write-verdict", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if args.workspace is None:
+        ap.error("workspace is required unless --self-test is set")
     problems, stats = check(args.workspace, offline=args.offline)
     if args.write_verdict:
         vd = Path(args.workspace) / ".sciforge" / "verdicts"

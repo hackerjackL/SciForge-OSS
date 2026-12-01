@@ -2,6 +2,7 @@
 name: domain-learner
 description: "Learn a discipline's signature (evidence_type, methodology, writing style, failure modes, and evidence_norm — what counts as sufficient evidence here) from literature — Phase 1b, sole writer of domain-signature.json. Invoke when the pipeline needs domain adaptation for a new problem."
 license: MIT
+compatibility: "Any Agent Skills host; reads/writes Markdown/JSON artifacts (literature retrieval optional)."
 allowed-tools: "Read Write Grep Glob"
 metadata:
   version: "1.8.1"

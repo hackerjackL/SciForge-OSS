@@ -641,6 +641,21 @@ def check_test_suite(root: Path) -> tuple[bool, list[str]]:
         messages.append("security_scan --self-test: FAIL "
                         "(scripts/security_scan.py missing)")
 
+    for label, rel_script in (
+        ("formal_verifier --self-test", "scripts/verifiers/formal_verifier.py"),
+        ("claim_witness --self-test", "scripts/claim_witness.py"),
+        ("leakage_scan --self-test", "scripts/leakage_scan.py"),
+        ("doi_gate --self-test", "scripts/doi_gate.py"),
+        ("fairness_gate --self-test", "scripts/fairness_gate.py"),
+        ("s2_ladder_gate --self-test", "scripts/s2_ladder_gate.py"),
+    ):
+        probe_path = root / rel_script
+        if probe_path.is_file():
+            ok &= run_step(label, [sys.executable, str(probe_path), "--self-test"], timeout=60)
+        else:
+            ok = False
+            messages.append(f"{label}: FAIL ({rel_script} missing)")
+
     return (ok, messages)
 
 
