@@ -19,7 +19,7 @@ asserting a code path exists.
      every *.md in the process CWD and enqueued the repo's own docs.
 
 Run: ``PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest
-tests/test_p0_security_fixes_181.py -q``
+tests/test_patch_and_metric_security.py -q``
 """
 
 from __future__ import annotations

@@ -62,7 +62,7 @@ This registry closes both gaps by being the **single, machine-checkable** list o
 | `.sciforge/nodes/CLAIM_ANCHORS.json` | .sciforge/nodes/ | kernel `nodes.auto_anchor_claims` at phase 10 (claim text → cited artifact node); host may overwrite with exact anchors (paper-writing rule 15) | claim_anchor_gate, human audit of the claim→code→data triangle | `nodes.py verify_anchors` (resolved + hash-stable) | `scripts/claim_anchor_gate.py` — cited claims must resolve to non-drifted nodes |
 | `.sciforge/audits/REP.json` | .sciforge/audits/ | kernel `rep.compile_rep` at phase 1 (staged objectives + per-phase fallback conditions from the loopback registry) | boundary checks (plan must exist ≥ phase 2), loopback consumption check (off-plan recovery = contract violation) | `rep.py check_plan` | `rep.fallback_consumed` logged at every loopback event |
 | `SOURCES.json` (archive root) | runs-archive | user / operator (source registry: jsonl bench topics / inbox briefings, dedup by id) | daemon `work()` idle poll → enqueue | `sources.py` | daemon audit (last_poll + seen ids) |
-| `MEMORY_FACTS.jsonl` (archive root) | runs-archive | `sciforge memory build --semantic` (polarity-positive claims + ladder outcomes, content-hashed) | sota variant proposals, phase-2 priors | `memory.harvest_facts` | index round-trip (tests/test_s2.py) |
+| `MEMORY_FACTS.jsonl` (archive root) | runs-archive | `sciforge memory build --semantic` (polarity-positive claims + ladder outcomes, content-hashed) | sota variant proposals, phase-2 priors | `memory.harvest_facts` | index round-trip (tests/test_experiment_ladder_and_audit.py) |
 
 ### Shared backbone artifacts (all pipelines)
 

@@ -141,7 +141,7 @@ def test_forged_human_skip_line_is_counted(tmp_path):
 
 
 def test_broken_event_chain_is_counted_once(tmp_path):
-    """The tampered-event-log class (test_v174_runtime_fixes.py:392):
+    """The tampered-event-log class (test_sandbox_and_evidence_integrity.py):
     _verified_marks fails closed AND the tamper is counted — computed from
     the event log at read time, so it is present whether or not anyone read
     the approval log (the old read-triggered row is gone)."""

@@ -633,7 +633,8 @@ def test_bug7_keyless_providers_force_host_mode():
     from sciforge.providers import Providers
     # simulate key-less: clear gateway + api keys
     old = {k: os.environ.pop(k, None) for k in
-           ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")}
+           ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY", "GEMINI_API_KEY")}
     try:
         p = Providers()  # loads the real shipped providers.json
         assert p.host_mode is True, ("shipped providers.json must be host_mode "

@@ -1,0 +1,38 @@
+{
+  "comment": "Low-cost heterogeneous preset (activate via SCIFORGE_PROVIDERS=kernel/config/providers.lowcost.example.json). Routes bulk retrieval/coding/writing to DeepSeek V3 (deepseek-chat), heavy ideation/reasoning/grading to DeepSeek R1 (deepseek-reasoner), and keeps independent review (Anthropic Sonnet) + adjudication (Gemini 2.5 Pro) across distinct vendors so the S20/S21 review panel remains heterogeneous at 75-85% lower token cost.",
+  "backends": {
+    "deepseek": {
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "protocol": "openai"
+    },
+    "anthropic": {
+      "base_url": "https://api.anthropic.com",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "protocol": "anthropic"
+    },
+    "google": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "protocol": "openai"
+    }
+  },
+  "roles": {
+    "default": {"backend": "deepseek", "model": "deepseek-chat", "pinned": true},
+    "retrieval": {"backend": "deepseek", "model": "deepseek-chat", "pinned": true},
+    "coding": {"backend": "deepseek", "model": "deepseek-chat", "pinned": true},
+    "writing": {"backend": "deepseek", "model": "deepseek-chat", "pinned": true},
+    "ideation": {"backend": "deepseek", "model": "deepseek-reasoner", "pinned": true},
+    "reasoning": {"backend": "deepseek", "model": "deepseek-reasoner", "pinned": true},
+    "grading": {"backend": "google", "model": "gemini-2.5-flash", "pinned": true},
+    "review": {"backend": "anthropic", "model": "claude-sonnet-4-6", "pinned": true},
+    "adjudication": {"backend": "google", "model": "gemini-2.5-pro", "pinned": true}
+  },
+  "pricing_usd_per_mtok": {
+    "deepseek-chat": {"input": 0.27, "output": 1.1, "cache_read": 0.07},
+    "deepseek-reasoner": {"input": 0.55, "output": 2.19, "cache_read": 0.14},
+    "claude-sonnet-4-6": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
+    "gemini-2.5-pro": {"input": 1.25, "output": 10.0, "cache_read": 0.31},
+    "gemini-2.5-flash": {"input": 0.15, "output": 0.6, "cache_read": 0.0375}
+  }
+}

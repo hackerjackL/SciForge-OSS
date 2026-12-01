@@ -7,11 +7,12 @@ while giving hosts three standard capabilities:
 
   check   Validate every SKILL.md against the agentskills.io v1 frontmatter
           specification, verify flat multi-skill discovery roots
-          (``.agents/skills/`` and ``.atomcode/skills/``) stay 1-to-1 synced
-          with ``skills/``, and verify ``bin/sciforge.js`` forwards every
-          subcommand registered in ``kernel/sciforge/cli.py``.
-  sync    Regenerate flat relative symlinks in ``.agents/skills/`` and
-          ``.atomcode/skills/`` for every sub-skill in ``skills/``.
+          (``.agents/skills/``, ``.claude/skills/``, and ``.atomcode/skills/``)
+          stay 1-to-1 synced with ``skills/``, and verify ``bin/sciforge.js``
+          forwards every subcommand registered in ``kernel/sciforge/cli.py``.
+  sync    Regenerate flat relative symlinks in ``.agents/skills/``,
+          ``.claude/skills/``, and ``.atomcode/skills/`` for every sub-skill
+          in ``skills/``.
   export  Materialize one, several, or all skills into standalone, zero-``../``
           self-contained skill directories (``<out>/<skill-name>/``) by
           transitively vendoring referenced shared contracts into each skill's
@@ -58,7 +59,11 @@ VERSION_TAG_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?\b")
 STATUS_VERSION_RE = re.compile(r"^>\s*\*\*Status \(v[\d.]+\)\*\*")
 
 SKILL_BUCKETS = ("orchestrator", "meta-skills", "support")
-DISCOVERY_DIRS = (Path(".agents/skills"), Path(".atomcode/skills"))
+DISCOVERY_DIRS = (
+    Path(".agents/skills"),
+    Path(".claude/skills"),
+    Path(".atomcode/skills"),
+)
 
 SKIP_SCHEMES = ("http://", "https://", "mailto:", "ftp://", "tel:", "data:")
 RUNTIME_FENCE_RE = re.compile(
@@ -402,7 +407,7 @@ def _sync_entry(link_path: Path, target_dir: Path, rel_target: str, *, allow_cop
 
 def sync_discovery(root: Path, *, mode: str = "auto") -> dict:
     """Create/update flat relative symlinks (or copies on Windows/non-symlink FS)
-    in ``.agents/skills`` and ``.atomcode/skills``."""
+    in ``.agents/skills``, ``.claude/skills``, and ``.atomcode/skills``."""
     root = root.resolve()
     sub_skills = discover_sub_skills(root)
     expected = {p.parent.name: p.parent for p in sub_skills}
@@ -947,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
     p_chk = sub.add_parser("check", help="validate all SKILL.md files, discovery sync, and CLI parity")
     p_chk.add_argument("--json", action="store_true")
 
-    p_sync = sub.add_parser("sync", help="sync flat .agents/skills and .atomcode/skills discovery")
+    p_sync = sub.add_parser("sync", help="sync flat .agents/skills, .claude/skills, and .atomcode/skills discovery")
     p_sync.add_argument("--mode", choices=["auto", "symlink", "copy"], default="auto")
     p_sync.add_argument("--json", action="store_true")
 

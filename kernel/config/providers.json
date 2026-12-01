@@ -2,15 +2,28 @@
   "backends": {
     "anthropic": {
       "base_url": "https://api.anthropic.com",
-      "api_key_env": "ANTHROPIC_API_KEY"
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "protocol": "anthropic"
     },
     "openai": {
       "base_url": "https://api.openai.com/v1",
-      "api_key_env": "OPENAI_API_KEY"
+      "api_key_env": "OPENAI_API_KEY",
+      "protocol": "openai"
+    },
+    "deepseek": {
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "protocol": "openai"
+    },
+    "google": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "protocol": "openai"
     },
     "ollama": {
       "base_url": "http://127.0.0.1:11434/v1",
-      "api_key_env": ""
+      "api_key_env": "",
+      "protocol": "openai"
     }
   },
   "roles": {
@@ -55,12 +68,45 @@
     "claude-opus-4-8": {
       "input": 15.0,
       "output": 75.0,
-      "cache_read": 1.5
+      "cache_read": 1.5,
+      "cache_write": 18.75
     },
     "claude-sonnet-4-6": {
       "input": 3.0,
       "output": 15.0,
-      "cache_read": 0.3
+      "cache_read": 0.3,
+      "cache_write": 3.75
+    },
+    "claude-haiku-4-5": {
+      "input": 0.8,
+      "output": 4.0,
+      "cache_read": 0.08,
+      "cache_write": 1.0
+    },
+    "deepseek-chat": {
+      "input": 0.27,
+      "output": 1.1,
+      "cache_read": 0.07
+    },
+    "deepseek-reasoner": {
+      "input": 0.55,
+      "output": 2.19,
+      "cache_read": 0.14
+    },
+    "gemini-2.5-flash": {
+      "input": 0.15,
+      "output": 0.6,
+      "cache_read": 0.0375
+    },
+    "gemini-2.5-pro": {
+      "input": 1.25,
+      "output": 10.0,
+      "cache_read": 0.31
+    },
+    "gpt-4.1-mini": {
+      "input": 0.4,
+      "output": 1.6,
+      "cache_read": 0.1
     }
   },
   "comment": "host mode: leave roles empty to delegate all LLM work to the host agent (claude -p / codex). This file makes direct-API mode available when ANTHROPIC_API_KEY is set. In Claude Code environments prefer --host claude (zero extra key, real cost accounting via total_cost_usd). REVIEW-PANEL INDEPENDENCE: the shipped defaults map the review, adjudication and grading roles to the SAME backend+model (anthropic / claude-opus-4-8), so the S20/S21 review panel is homogeneous_degraded: three bias-lens samples of one model, and the chair adjudicates its own disagreement. This is mechanically detected and disclosed in REVIEW_PANEL.json as panel_independence.status='homogeneous_degraded' plus a top-level independence_warning, never silently hidden. For a genuinely heterogeneous panel, point roles.review and roles.adjudication at DISTINCT backend/model pairs (for example review -> anthropic/claude-opus-4-8, adjudication -> openai/<model>); the panel then reports status='heterogeneous' with distinct_models >= 2. Host mode (no usable key) is reported as status='host_mode'."

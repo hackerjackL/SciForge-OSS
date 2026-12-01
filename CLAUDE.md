@@ -23,7 +23,7 @@ Skill-driven research runtime (v1.8.1): Skill Library (pure Markdown, `skills/`)
 - Registered verdicts: `skills/shared-references/schemas/*.schema.json` (22 registered verdict schemas incl. FAIRNESS.json, plus RUNSTATE.schema.json)
 - v1.7.2 protocol layer: `kernel/sciforge/{nodes,rep,sources,sota,memory}.py` + `skills/shared-references/s2-protocol.md` §10 (node fork / claim anchors / REP / semantic memory / batch sota / sources)
 - Gates: `scripts/{validate_verdicts,security_scan,gap_gate,leakage_scan,fairness_gate,ci_check}.py`; Mode A batch entry: `scripts/gate_all.py`; Standard Agent Skills (`agentskills.io`) validator/sync/exporter: `scripts/skills_tool.py` (`sciforge skills check|sync|export`)
-- Flat multi-skill discovery roots (auto-synced via `sciforge skills sync`, CI-checked): `.agents/skills/` and `.atomcode/skills/` (all 28 sub-skills)
+- Flat multi-skill discovery roots (auto-synced via `sciforge skills sync`, CI-checked): `.agents/skills/`, `.claude/skills/`, and `.atomcode/skills/` (all 28 sub-skills)
 - Reproduction: `REPRODUCE.md` · 30-item plan: `EVOLUTION_PLAN.md`
 
 ## Gotchas

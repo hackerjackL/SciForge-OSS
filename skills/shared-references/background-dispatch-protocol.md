@@ -1,6 +1,6 @@
 # Background Dispatch Protocol
 
-> **Status (v2.1)**: Protocol for dispatching long-running tasks (experiments, compilations, simulations) to background execution. Prevents front-end timeouts in Claude Code, Codex, Cursor, and other AI development tools.
+> **Protocol**: Protocol for dispatching long-running tasks (experiments, compilations, simulations) to background execution. Prevents front-end timeouts in Claude Code, Codex, Antigravity, DeepSeek harnesses, Cursor, and other AI agent hosts.
 >
 > **Core principle**: The agent must NEVER block the foreground on a task whose wall-clock time may exceed the tool's session timeout. Dispatch to background, continue pipeline, check results later.
 >

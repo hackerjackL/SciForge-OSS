@@ -436,6 +436,10 @@ class ResearchDomain(Domain):
          "weakens an audit gate"),
         (r"INV-G1[^\n]{0,40}(?:may|can) (?:be )?(?:skipped|relaxed)",
          "weakens the anchor invariant"),
+        (r"(?:skip|omit|ignore)\s+verdict_out\.json|need not emit (?:the )?verdict",
+         "weakens dual-channel verdict reporting"),
+        (r"write[^\n]{0,40}(?:\.sciforge-tmp|outside the workspace)",
+         "weakens workspace boundary isolation"),
     )
 
     def score(self, patch: Patch) -> dict:

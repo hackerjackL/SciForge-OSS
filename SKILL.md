@@ -2,7 +2,7 @@
 name: sciforge-oss
 description: "Discipline-agnostic AI Scientist skill suite (26-node DAG, 28 modular Agent Skills, 54 verifiable contracts/references) with an optional Python stdlib runtime kernel and RSI evolution loop. Covers literature retrieval with multi-layer anti-hallucination citation verification, MCTS idea discovery, falsification, method hash-locking, sandboxed experiments, logic/leakage audits, Nature-grade figures, and elsarticle LaTeX compilation. Use when running end-to-end autonomous scientific research or invoking any individual research audit/writing skill."
 license: MIT
-compatibility: "Any Agent Skills (agentskills.io) or Markdown-capable host (Claude Code, Codex, Cursor, Antigravity, OpenClaw); optional Python >= 3.10 stdlib runtime kernel."
+compatibility: "Any Agent Skills (agentskills.io) or Markdown-capable host (Claude Code, Codex, Antigravity, DeepSeek harness, Cursor, OpenClaw); optional Python >= 3.10 stdlib runtime kernel."
 metadata:
   version: "1.8.1"
   type: skill-package
@@ -14,7 +14,7 @@ metadata:
 # SciForge — AI for Scientist Anything
 
 > **A Skill-driven universal research runtime**: Skill Library (pure Markdown) + Runtime Kernel (`kernel/`, code-enforced control) + RSI evolution layer.
-> The skills keep the original spirit — no IDE-specific syntax, any Markdown-capable agent (Claude Code, Cursor, Trae, Codex…) consumes them directly via `/auto-pipeline`. The kernel is the optional control plane that makes gate-skipping impossible, crash-recovery automatic, cost real, and the skill library self-improving. See [README](README.md) "Runtime kernel" + "RSI" sections and `EVOLUTION_PLAN.md`.
+> The skills keep the original spirit — no IDE-specific syntax, any Markdown-capable agent (Claude Code, Codex, Antigravity, DeepSeek harness, Cursor, OpenClaw…) consumes them directly via `/auto-pipeline`. The kernel is the optional control plane that makes gate-skipping impossible, crash-recovery automatic, cost real, and the skill library self-improving. See [README](README.md) "Runtime kernel" + "RSI" sections and `EVOLUTION_PLAN.md`.
 >
 > **Scope (honest)**: the *method* is domain-agnostic; the *capability envelope* is **code-runnable science** — anything executable as code/data/literature on a machine or GPU cluster (numerical/symbolic sim, ML/stats, causal inference, web-search-augmented humanities). Domains whose core evidence needs proprietary/GUI-bound solvers (commercial CFD, COMSOL, optical bench software) or wet-lab hardware are out of scope **unless** reducible to a scriptable pipeline. See README "Scope & capability boundary".
 

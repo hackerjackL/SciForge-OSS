@@ -195,13 +195,13 @@ switch (sub) {
   case "--help": case "-h": case undefined:
     console.log(`SciForge — AI for Scientist Anything (skill library + runtime kernel, v${PKG_VERSION})\n`);
     console.log("Usage (skill-only mode — read in any Agent Skills / Markdown-capable host):");
-    console.log("  /auto-pipeline \"your scientific problem\"   (inside claude/codex/cursor/antigravity)");
+    console.log("  /auto-pipeline \"your scientific problem\"   (inside claude/codex/antigravity/deepseek/cursor)");
     console.log("\nUsage (standard Agent Skills management — agentskills.io):");
     console.log("  sciforge skills check                         # validate all SKILL.md + discovery sync");
-    console.log("  sciforge skills sync                          # sync flat .agents/skills & .atomcode/skills");
+    console.log("  sciforge skills sync                          # sync flat .agents/skills, .claude/skills & .atomcode/skills");
     console.log("  sciforge skills export --out DIR [--skill NAME ...] [--profile agentskills|portable-md]");
     console.log("\nUsage (runtime kernel — headless CLI, needs Python >= 3.10):");
-    console.log("  sciforge run --workspace DIR --problem \"...\" [--effort lite|balanced|max|beast] [--host auto|claude|codex|manual] [--loop] [--test-mode] [--human-skip]");
+    console.log("  sciforge run --workspace DIR --problem \"...\" [--effort lite|balanced|max|beast] [--host auto|claude|codex|antigravity|deepseek|harness|manual] [--loop] [--test-mode] [--human-skip]");
     console.log("  sciforge resume --workspace DIR [--loop]      # replay events, continue crashed run");
     console.log("  sciforge status --workspace DIR");
     console.log("  sciforge step --workspace DIR                 # one phase boundary (manual host protocol)");

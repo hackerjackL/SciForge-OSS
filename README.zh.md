@@ -72,7 +72,7 @@ SciForge-OSS 提炼出 **4 个通用元技能**（Meta-Skills），以不变应�
 | **门嵌入控制流** | 每个边界以代码强制跑 `validate_verdicts.py --strict`、`security_scan.py`、`gap_gate.py`、`check_figure_embedding.py --require-renderer`、`leakage_scan.py`；门不过则无法推进——审计再也无法被静默跳过 |
 | **HITL 数据化** | 检查点 = `paused_checkpoint` + 审批记录 + `APPROVAL_LOG.txt`；用 `sciforge approve/deny` 决策，或 `--human-skip` / `--test-mode` 委托 |
 | **provider 层** | 按角色分档多后端路由（Anthropic/OpenAI 兼容/Ollama；网关 env 生效），真实 token 记账入 `RUN_BUDGET.json` |
-| **宿主适配** | `--host claude`（Claude Code CLI，回传 `total_cost_usd`）、`--host codex`，或 `manual` bundle 协议（任意 agent 经 `.sciforge/host/*.done.json` 驱动） |
+| **宿主适配** | `--host claude`（Claude Code CLI，回传 `total_cost_usd`）、`--host codex`、`--host antigravity`、`--host deepseek`、`--host harness`（`SCIFORGE_HOST_CMD` 模板）或 `manual` bundle 协议；低成本异构路由预设见 `kernel/config/providers.lowcost.example.json` |
 | **实验执行** | 沙箱门控派发（macOS Seatbelt / Linux bubblewrap）、worker 池、后台 nohup + STATUS.json 聚合、设备规划（CUDA/ROCm/NPU/MPS/CPU 经 `detect_device.py`） |
 | **ScientistTwo 对标（v1.7）** | `s2/` 包 + 边界门：Subset→Full-Set 阶梯与三态 Critic（`s2_ladder` @6c）· 5–6 消融计划与严格 AblCritic（`s2_ablation` @10）· score<8 rebuttal ≤2 轮 + Meta-Review {ACCEPT\|REFINE} · 锚点校准评审分 · reward-hacking + 方法↔代码对齐审计（`s2_audit` @wrap-up）· 探索保证 idea evolution · `bench/s2demo`（CPU、仅 numpy） |
 | **研究 OS 层（v1.7.2）** | XScientist-ARA 适配：内容寻址实验节点 + `sciforge fork`（任意节点续跑、绝不冷启动）+ claim→节点锚（claim_anchor_gate 拦截漂移）+ SCION-REP 运行计划（fallback 条件、off-plan 恢复=违约）+ 语义记忆（`memory build --semantic` 已验证事实）+ 批主动搜索（`sota next -k`）+ daemon 多源调度（`SOURCES.json`） |

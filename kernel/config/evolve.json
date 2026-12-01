@@ -7,8 +7,14 @@
       "hard": ["ci_scratch"]
     },
     {
+      "id": "skills_standard",
+      "cmd": "${SCIFORGE_PY:-python3} scripts/skills_tool.py check",
+      "timeout": 120,
+      "hard": ["skills_standard"]
+    },
+    {
       "id": "verdict_schemas",
-      "cmd": "${SCIFORGE_PY:-python3} -m pytest tests/test_validate_verdicts.py tests/test_round5_gates.py -q",
+      "cmd": "${SCIFORGE_PY:-python3} -m pytest tests/test_validate_verdicts.py tests/test_renderer_and_verdict_gates.py -q",
       "timeout": 600,
       "hard": ["verdict_schemas"]
     },

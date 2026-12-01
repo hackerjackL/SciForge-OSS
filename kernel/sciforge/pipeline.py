@@ -535,7 +535,7 @@ class Kernel:
         bundle = bundle_mod.build(self.ws, ph, b, inputs_hint=hints)
         host = self.rs.data.get("host", "manual")
         try:
-            if host in ("claude", "codex"):
+            if host in dispatch_mod.BG_HOSTS:
                 ph["_host"] = host
                 return self._dispatch_host_bg(pid, ph, bundle)
             if host == "mock":
@@ -546,14 +546,22 @@ class Kernel:
             return Verdict("ERROR", notes=str(e))
 
     # --- host adapters (S08) ---
-    # claude/codex phases are dispatched BACKGROUND (same discipline as full
+    # Agent-host phases are dispatched BACKGROUND (same discipline as full
     # experiments): a heavy phase (MCTS ideation) legitimately runs 1-2h; the
     # kernel must not block a foreground subprocess on it. Launch once, poll per
-    # step; a dead kernel orphan-harms nothing (the claude child survives and
+    # step; a dead kernel orphan-harms nothing (the host child survives and
     # a re-launched kernel adopts its result from the outfile).
     def _host_cmd(self, pid: str, ph: dict, bundle: Path | None = None) -> tuple[list[str], str]:
         prompt = self._phase_prompt(pid, ph, bundle=bundle)
-        return dispatch_mod.build_host_cmd(pid, ph, prompt, self.ws, budget=self.budget)
+        return dispatch_mod.build_host_cmd(
+            pid,
+            ph,
+            prompt,
+            self.ws,
+            budget=self.budget,
+            bundle=bundle,
+            verdict_out=self._verdict_out_path(pid),
+        )
 
     def _verdict_out_path(self, pid: str) -> Path:
         return self.ws / ".sciforge" / "host" / f"phase_{pid.replace('.', '_')}.verdict_out.json"
@@ -607,8 +615,18 @@ class Kernel:
             try:
                 raw = outfile.read_text()
                 data = json.loads(_first_json(raw))
-                result = data.get("result", raw)
-                cost = float(data.get("total_cost_usd") or 0.0)  # S23 real host cost
+                if isinstance(data, dict):
+                    if "result" in data:
+                        result = data["result"] if data["result"] is not None else raw
+                    elif "output" in data:
+                        result = data["output"] if data["output"] is not None else raw
+                    elif "message" in data:
+                        result = data["message"] if data["message"] is not None else raw
+                    else:
+                        result = raw
+                    cost = float(data.get("total_cost_usd") or data.get("cost_usd") or 0.0)
+                else:
+                    result = raw
             except FileNotFoundError:
                 missing_out = True
                 result = ""
@@ -2417,7 +2435,7 @@ class Kernel:
                 bundle = bundle_mod.build(self.ws, ph, b)
             if host == "mock":
                 v = self._dispatch_mock(pid, ph, bundle)
-            elif host in ("claude", "codex"):
+            elif host in dispatch_mod.BG_HOSTS:
                 ph_copy = dict(ph, _host=host)
                 v = self._dispatch_host_bg(pid, ph_copy, bundle)
             else:

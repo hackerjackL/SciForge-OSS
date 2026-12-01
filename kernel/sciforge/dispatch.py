@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import time
 from pathlib import Path
 from typing import Mapping
@@ -19,6 +20,8 @@ from typing import Mapping
 from . import bundle as bundle_mod
 
 MODEL_TIERS = ("fast", "balanced", "frontier")
+BG_HOSTS = ("claude", "codex", "antigravity", "deepseek", "harness")
+CLI_HOST_CHOICES = ("auto", "claude", "codex", "antigravity", "deepseek", "harness", "manual")
 _DEFAULT_TOOLS = ["Read", "Write", "Edit", "Bash(python3:*)", "Bash(python:*)"]
 _SIMPLE_TOOL_MAP = {
     "read": "Read",
@@ -152,6 +155,37 @@ def resolve_phase_guardrails(
     return max_turns, max_budget
 
 
+def render_custom_host_cmd(
+    template: str,
+    *,
+    prompt: str,
+    ws: Path,
+    bundle: Path | None = None,
+    vout: Path | None = None,
+    model: str | None = None,
+    pid: str = "",
+) -> list[str]:
+    """Render a shell-tokenized host command template with safe token substitution."""
+    tokens = shlex.split(template)
+    subs = {
+        "{prompt}": prompt,
+        "{bundle}": str(bundle) if bundle is not None else "",
+        "{ws}": str(ws),
+        "{workspace}": str(ws),
+        "{model}": model or "",
+        "{verdict_out}": str(vout) if vout is not None else "",
+        "{phase}": pid,
+    }
+    out: list[str] = []
+    for tok in tokens:
+        replaced = tok
+        for key, val in subs.items():
+            if key in replaced:
+                replaced = replaced.replace(key, val)
+        out.append(replaced)
+    return out
+
+
 def build_host_cmd(
     pid: str,
     ph: dict,
@@ -160,10 +194,67 @@ def build_host_cmd(
     *,
     budget: dict | None = None,
     env: Mapping[str, str] | None = None,
+    bundle: Path | None = None,
+    verdict_out: Path | None = None,
 ) -> tuple[list[str], str]:
-    """Construct the host CLI command (`codex` or `claude`) for phase `pid`."""
-    if ph.get("_host") == "codex":
-        return ["codex", "exec", prompt], "codex"
+    """Construct the host CLI command for phase `pid`.
+
+    Supports `claude`, `codex`, `antigravity`, `deepseek`, and generic `harness`
+    (driven by `SCIFORGE_HOST_CMD` / `SCIFORGE_HOST_CMD_<HOST>`).
+    """
+    e = env if env is not None else os.environ
+    host = str(ph.get("_host") or "claude").strip().lower()
+    host_model = resolve_phase_model(ph, env=e)
+
+    # Allow per-host or generic harness command templates for any host adapter.
+    tmpl = (e.get(f"SCIFORGE_HOST_CMD_{host.upper()}") or "").strip()
+    if not tmpl and host in ("harness", "antigravity", "deepseek"):
+        tmpl = (e.get("SCIFORGE_HOST_CMD") or "").strip()
+    if tmpl:
+        cmd = render_custom_host_cmd(
+            tmpl,
+            prompt=prompt,
+            ws=ws,
+            bundle=bundle,
+            vout=verdict_out,
+            model=host_model,
+            pid=pid,
+        )
+        if cmd:
+            return cmd, Path(cmd[0]).name
+
+    if host == "codex":
+        cmd = ["codex", "exec", "-C", str(ws), "--full-auto"]
+        if host_model:
+            cmd += ["-m", host_model]
+        if verdict_out is not None:
+            cmd += ["-o", str(verdict_out)]
+        extra = (e.get("SCIFORGE_CODEX_FLAGS") or "").strip()
+        if extra:
+            cmd += shlex.split(extra)
+        cmd.append(prompt)
+        return cmd, "codex"
+
+    if host == "antigravity":
+        cmd = ["antigravity", "run", "--workspace", str(ws)]
+        if host_model:
+            cmd += ["--model", host_model]
+        if verdict_out is not None:
+            cmd += ["--output", str(verdict_out)]
+        cmd += ["--prompt", prompt]
+        return cmd, "antigravity"
+
+    if host == "deepseek":
+        cmd = ["deepseek", "run", "--workspace", str(ws)]
+        if host_model:
+            cmd += ["--model", host_model]
+        if verdict_out is not None:
+            cmd += ["--output", str(verdict_out)]
+        cmd += ["--prompt", prompt]
+        return cmd, "deepseek"
+
+    if host == "harness":
+        return ["sciforge-harness"], "harness"
 
     allowed_tools = resolve_allowed_tools(ph)
     cmd = [
@@ -172,10 +263,9 @@ def build_host_cmd(
         "--allowedTools", allowed_tools,
         "--add-dir", str(ws),
     ]
-    host_model = resolve_phase_model(ph, env=env)
     if host_model:
         cmd += ["--model", host_model]
-    max_turns, max_budget = resolve_phase_guardrails(ph, budget=budget, env=env)
+    max_turns, max_budget = resolve_phase_guardrails(ph, budget=budget, env=e)
     if max_turns is not None:
         cmd += ["--max-turns", str(max_turns)]
     if max_budget is not None:

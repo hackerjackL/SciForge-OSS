@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import dispatch as dispatch_mod
 from . import skills_pack
 from .approvals import Approvals
 from .execution import dispatch, group_status, plan_device, sandbox_cmd, worker_pool
@@ -33,7 +34,7 @@ def main(argv=None) -> int:
     p_run.add_argument("--run-id", default=None)
     p_run.add_argument("--effort", default="balanced",
                        choices=["lite", "balanced", "max", "beast"])
-    p_run.add_argument("--host", choices=["auto", "claude", "codex", "manual"], default="auto")
+    p_run.add_argument("--host", choices=list(dispatch_mod.CLI_HOST_CHOICES), default="auto")
     p_run.add_argument("--test-mode", action="store_true")
     p_run.add_argument("--human-skip", action="store_true")
     p_run.add_argument("--discipline", default="strict",
@@ -106,7 +107,7 @@ def main(argv=None) -> int:
     p_srv = sub.add_parser("serve", help="headless daemon: queue + HTTP control (loopback :4510)")
     p_srv.add_argument("--archive", type=Path, required=True, help="runs archive dir")
     p_srv.add_argument("--port", type=int, default=4510)
-    p_srv.add_argument("--host-agent", choices=["manual", "claude", "codex"], default="manual")
+    p_srv.add_argument("--host-agent", choices=["manual", "claude", "codex", "antigravity", "deepseek", "harness"], default="manual")
     p_srv.add_argument("--effort", default="balanced",
                        choices=["lite", "balanced", "max", "beast"])
     p_srv.add_argument("--workers", type=int, default=1,
@@ -527,7 +528,10 @@ def cmd_run(a) -> int:
         a.run_id = ws.name
     host = a.host
     if host == "auto":
-        host = "claude" if shutil.which("claude") else ("codex" if shutil.which("codex") else "manual")
+        if (os.environ.get("SCIFORGE_HOST_CMD") or "").strip():
+            host = "harness"
+        else:
+            host = next((cand for cand in ("claude", "codex", "antigravity", "deepseek") if shutil.which(cand)), "manual")
     try:
         k.start(a.run_id, a.problem or "(resume)", a.effort, host=host,
                 test_mode=a.test_mode, human_skip=a.human_skip,
@@ -616,7 +620,7 @@ def cmd_doctor(a) -> int:
     checks = {}
     checks["python"] = sys.version.split()[0]
     checks["python_ok"] = sys.version_info >= (3, 10)
-    for tool in ("claude", "codex", "d2", "dot", "rsvg-convert", "pdflatex", "latexmk",
+    for tool in ("claude", "codex", "antigravity", "deepseek", "d2", "dot", "rsvg-convert", "pdflatex", "latexmk",
                  "bibtex", "inkscape", "mmdc", "typst", "git", "tmux", "nohup"):
         checks[tool] = bool(shutil.which(tool))
     checks["sandbox"] = {"available": sandbox_cmd(Path.cwd()) is not None}

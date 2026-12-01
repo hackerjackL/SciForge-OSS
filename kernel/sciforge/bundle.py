@@ -196,9 +196,14 @@ def build(ws: Path, phase: dict, budget: dict, inputs_hint: dict | None = None) 
     if len(skills) > 1:
         task += (" This phase also loads co-skills (see the Co-skills section): "
                  + ", ".join(f"`{s}`" for s in skills[1:]) + ".")
+    meta_parts = [f"built_by=kernel@{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}", "mode=pointer-load"]
+    if phase.get("model_tier"):
+        meta_parts.append(f"tier={phase['model_tier']}")
+    if phase.get("max_turns"):
+        meta_parts.append(f"max_turns={phase['max_turns']}")
     lines = [
         f"# SciForge phase bundle — {pid}: {phase['name']}",
-        f"built_by=kernel@{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} mode=pointer-load",
+        " ".join(meta_parts),
         "",
         "## Task",
         task,

@@ -1,14 +1,14 @@
-"""Verified-reference cache (S24) — PaperQA2 lesson: cache what was verified.
+"""Verified-reference cache — PaperQA2 lesson: cache what was verified.
 
-universal-retrieval's 3-layer anti-hallucination verification (arXiv+CrossRef+S2)
-is API-expensive and network-flaky (proxy-dependent). The cache stores
-(lookup_key -> verification result) in SQLite with TTL, so:
+universal-retrieval's multi-layer anti-hallucination verification (arXiv + CrossRef
+mandatory; Semantic Scholar Layer 3 when reachable) is API-expensive and network-flaky.
+The cache stores (lookup_key -> verification result) in SQLite with TTL, so:
   - a second run verifying the same DOI/arXiv-id costs 0 API calls,
   - a WARNed/failed verification is NOT cached positive (failure is cached only
     as "recently failed" to avoid hammering),
   - the cache is local to the machine (no privacy leak), keyed by normalized id.
 
-Consumed by host skills via `sciforge-kernel cache lookup/put` CLI or import.
+Consumed by `scripts/doi_gate.py` and host skills via `sciforge cache lookup/put` CLI or import.
 stdlib sqlite3 — no new deps.
 """
 from __future__ import annotations
@@ -41,12 +41,13 @@ def _conn(db: Path):
     return c
 
 
-def lookup(ident: str, kind: str = "auto", db: Path = DEFAULT_DB) -> dict | None:
+def lookup(ident: str, kind: str = "auto", db: Path | None = None) -> dict | None:
+    db_path = Path(db) if db is not None else DEFAULT_DB
     if kind == "auto":
         kind = ("arxiv" if re.match(r"^\d{4}\.\d{4,5}", ident) else
                 "doi" if "/" in ident or ident.startswith("10.") else "title")
     k = _key(kind, ident)
-    c = _conn(db)
+    c = _conn(db_path)
     try:
         row = c.execute("SELECT payload,status,updated FROM refs WHERE k=?", (k,)).fetchone()
     finally:
@@ -61,12 +62,13 @@ def lookup(ident: str, kind: str = "auto", db: Path = DEFAULT_DB) -> dict | None
 
 
 def put(ident: str, verified: bool, payload: dict, kind: str = "auto",
-        db: Path = DEFAULT_DB) -> dict:
+        db: Path | None = None) -> dict:
+    db_path = Path(db) if db is not None else DEFAULT_DB
     if kind == "auto":
         kind = ("arxiv" if re.match(r"^\d{4}\.\d{4,5}", ident) else
                 "doi" if "/" in ident or ident.startswith("10.") else "title")
     k = _key(kind, ident)
-    c = _conn(db)
+    c = _conn(db_path)
     try:
         c.execute("INSERT INTO refs(k,payload,status,updated) VALUES(?,?,?,?) "
                   "ON CONFLICT(k) DO UPDATE SET payload=excluded.payload,"
@@ -79,12 +81,13 @@ def put(ident: str, verified: bool, payload: dict, kind: str = "auto",
     return {"key": k, "status": "verified" if verified else "failed"}
 
 
-def stats(db: Path = DEFAULT_DB) -> dict:
-    c = _conn(db)
+def stats(db: Path | None = None) -> dict:
+    db_path = Path(db) if db is not None else DEFAULT_DB
+    c = _conn(db_path)
     try:
         n_v = c.execute("SELECT count(*) FROM refs WHERE status='verified'").fetchone()[0]
         n_f = c.execute("SELECT count(*) FROM refs WHERE status='failed'").fetchone()[0]
         hits = c.execute("SELECT sum(hits) FROM refs").fetchone()[0] or 0
     finally:
         c.close()
-    return {"verified": n_v, "failed": n_f, "total_lookups_served": int(hits), "db": str(db)}
+    return {"verified": n_v, "failed": n_f, "total_lookups_served": int(hits), "db": str(db_path)}

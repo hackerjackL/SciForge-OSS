@@ -120,15 +120,42 @@ def _norm_title(t: str) -> set[str]:
     return {w for w in re.sub(r"[^a-z0-9 ]", " ", t.lower()).split() if len(w) > 2}
 
 
+USE_CACHE = True
+
+
+def _litcache_mod():
+    kernel_dir = str(Path(__file__).resolve().parent.parent / "kernel")
+    if kernel_dir not in sys.path:
+        sys.path.insert(0, kernel_dir)
+    from sciforge import litcache  # noqa: PLC0415
+    return litcache
+
+
 def resolve_doi(doi: str, timeout: int = 20) -> str | None:
-    """CrossRef content negotiation -> BibTeX text, or None."""
+    """CrossRef content negotiation -> BibTeX text (with local SQLite litcache), or None."""
+    if USE_CACHE:
+        try:
+            lc = _litcache_mod()
+            hit = lc.lookup(doi, kind="doi")
+            if hit and hit.get("status") == "verified":
+                bib = (hit.get("payload") or {}).get("bibtex")
+                if isinstance(bib, str) and "@" in bib:
+                    return bib
+        except Exception:
+            pass
     url = f"https://doi.org/{doi}"
     for attempt in (0, 1):
         try:
             req = urllib.request.Request(url, headers={"Accept": "application/x-bibtex",
                                                        "User-Agent": "sciforge-doi-gate/1.7"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read().decode("utf-8", "replace")
+                text = r.read().decode("utf-8", "replace")
+            if USE_CACHE and "@" in text:
+                try:
+                    _litcache_mod().put(doi, True, {"bibtex": text}, kind="doi")
+                except Exception:
+                    pass
+            return text
         except Exception:
             if attempt:
                 return None
@@ -236,6 +263,8 @@ def main() -> int:
     ap.add_argument("workspace", nargs="?", type=Path)
     ap.add_argument("--offline", action="store_true",
                     help="structure-only (DOI presence), no network resolution")
+    ap.add_argument("--no-cache", action="store_true",
+                    help="bypass local SQLite verified-reference cache")
     ap.add_argument("--write-verdict", action="store_true")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
@@ -243,7 +272,14 @@ def main() -> int:
         return self_test()
     if args.workspace is None:
         ap.error("workspace is required unless --self-test is set")
-    problems, stats = check(args.workspace, offline=args.offline)
+    global USE_CACHE
+    prev_cache = USE_CACHE
+    if args.no_cache:
+        USE_CACHE = False
+    try:
+        problems, stats = check(args.workspace, offline=args.offline)
+    finally:
+        USE_CACHE = prev_cache
     if args.write_verdict:
         vd = Path(args.workspace) / ".sciforge" / "verdicts"
         vd.mkdir(parents=True, exist_ok=True)

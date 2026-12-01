@@ -265,12 +265,18 @@ class Providers:
             print(f"[sciforge] usage persist failed "
                   f"({usage_log_path(self.workspace)}): {e}", file=sys.stderr)
 
-    def _cost(self, backend: str, model: str, rec: CallRecord) -> float:
+    def _cost(self, backend: str, model: str, rec: CallRecord,
+              *, cache_creation_tokens: int = 0) -> float:
         price = self.pricing.get(f"{model}") or self.pricing.get(backend, {})
         if isinstance(price, (int, float)):  # flat $/Mtok symmetric
             return (rec.input_tokens + rec.output_tokens) / 1e6 * price
-        i = price.get("input", 0.0); o = price.get("output", 0.0); c = price.get("cache_read", i * 0.1)
-        return (rec.input_tokens * i + rec.output_tokens * o + rec.cached_tokens * c) / 1e6
+        i = price.get("input", 0.0)
+        o = price.get("output", 0.0)
+        c = price.get("cache_read", i * 0.1)
+        w = price.get("cache_write", i * 1.25)
+        return (rec.input_tokens * i + rec.output_tokens * o
+                + (rec.cached_tokens or 0) * c
+                + max(0, int(cache_creation_tokens or 0)) * w) / 1e6
 
     def complete(self, role: str, system: str, prompt: str, *,
                  max_tokens: int = 4096, temperature: float = 0.3,
@@ -290,6 +296,7 @@ class Providers:
             raise ProviderError(f"backend {backend_name}: set {key_env or 'ANTHROPIC_API_KEY'}")
         last_err: Exception | None = None
         schema = json_schema  # gateways lacking forced tool_choice => degrade to plain JSON ask
+        use_cache = os.environ.get("SCIFORGE_DISABLE_PROMPT_CACHE", "").strip() != "1"
         key_limited = model.lower()
         lim = _limiter.limiter()
         for attempt in range(retries + 1):
@@ -300,13 +307,17 @@ class Providers:
                     raise ProviderError(f"rate-limit queue: {te}") from te
                 text, usage = self._raw_call(self._protocol(backend_name), base, key,
                                               model, system, prompt,
-                                              max_tokens, temperature, schema)
+                                              max_tokens, temperature, schema,
+                                              use_cache=use_cache)
                 rec = CallRecord(role=role, backend=backend_name, model=model,
                                  input_tokens=usage.get("input_tokens", 0),
                                  output_tokens=usage.get("output_tokens", 0),
                                  cached_tokens=usage.get("cached_tokens", 0),
                                  latency_s=0.0, ok=True, retries=attempt, ts=time.time())
-                rec.cost_usd = self._cost(backend_name, model, rec)
+                rec.cost_usd = self._cost(
+                    backend_name, model, rec,
+                    cache_creation_tokens=usage.get("cache_creation_tokens", 0),
+                )
                 self.total_cost += rec.cost_usd
                 rec.latency_s = usage.pop("_latency", 0.0)
                 self.usage_log.append(rec.as_dict())
@@ -322,14 +333,19 @@ class Providers:
                     except (ValueError, AttributeError):
                         ra = None
                     lim.report_upstream_429(key_limited, retry_after_s=ra)
-                if isinstance(e, urllib.error.HTTPError) and e.code in (400, 422) and schema is not None:
-                    # gateway rejected forced tool_choice / response_format: degrade
-                    # to plain-prompt JSON (instructed in the prompt tail) and retry once
-                    schema = None
-                    prompt_tail = "\n\nReply ONLY a single JSON object, no prose."
-                    if prompt_tail not in prompt:
-                        prompt = prompt + prompt_tail
-                    continue
+                if isinstance(e, urllib.error.HTTPError) and e.code in (400, 422):
+                    if schema is not None:
+                        # gateway rejected forced tool_choice / response_format: degrade
+                        # to plain-prompt JSON (instructed in the prompt tail) and retry once
+                        schema = None
+                        prompt_tail = "\n\nReply ONLY a single JSON object, no prose."
+                        if prompt_tail not in prompt:
+                            prompt = prompt + prompt_tail
+                        continue
+                    if use_cache and self._protocol(backend_name) == "anthropic" and len(system) >= 1024:
+                        # proxy/gateway rejected ephemeral cache_control block: degrade cleanly
+                        use_cache = False
+                        continue
                 if attempt < retries:
                     time.sleep(backoff * (2 ** attempt) + random.uniform(0, 0.5))
                     continue
@@ -357,11 +373,21 @@ class Providers:
                 return proto
         return "anthropic" if backend_name == "anthropic" else "openai"
 
-    def _raw_call(self, name, base, key, model, system, prompt, max_tokens, temperature, json_schema):
+    def _raw_call(self, name, base, key, model, system, prompt, max_tokens, temperature, json_schema,
+                  *, use_cache: bool = True):
         t0 = time.time()
         if name == "anthropic":
+            cache_sys = (
+                use_cache
+                and len(system) >= 1024
+                and os.environ.get("SCIFORGE_DISABLE_PROMPT_CACHE", "").strip() != "1"
+            )
+            sys_payload = (
+                [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+                if cache_sys else system
+            )
             body = {"model": model, "max_tokens": max_tokens, "temperature": temperature,
-                    "system": system, "messages": [{"role": "user", "content": prompt}]}
+                    "system": sys_payload, "messages": [{"role": "user", "content": prompt}]}
             if json_schema:
                 body["tools"] = [{"name": "structured_output", "description": "Return the final answer as validated JSON.",
                                   "input_schema": json_schema}]
@@ -376,11 +402,14 @@ class Providers:
             u = data.get("usage", {})
             usage = {"input_tokens": u.get("input_tokens", 0),
                      "output_tokens": u.get("output_tokens", 0),
-                     "cached_tokens": u.get("cache_read_input_tokens", 0)}
-        else:  # openai-compatible (openai, ollama, vllm, any base_url)
+                     "cached_tokens": u.get("cache_read_input_tokens", 0),
+                     "cache_creation_tokens": u.get("cache_creation_input_tokens", 0)}
+        else:  # openai-compatible (openai, deepseek, gemini-openai, ollama, vllm, any base_url)
             msgs = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
-            body = {"model": model, "messages": msgs, "max_tokens": max_tokens,
-                    "temperature": temperature}
+            body = {"model": model, "messages": msgs, "max_tokens": max_tokens}
+            mlow = str(model or "").lower()
+            if not (mlow.startswith(("o1", "o3", "o4")) or mlow == "deepseek-reasoner"):
+                body["temperature"] = temperature
             if json_schema:
                 body["response_format"] = {"type": "json_object"}
             headers = {"content-type": "application/json"}
@@ -389,10 +418,15 @@ class Providers:
             req = urllib.request.Request(f"{base}/chat/completions", data=json.dumps(body).encode(), headers=headers)
             with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read())
-            text = data["choices"][0]["message"]["content"]
+            msg = data["choices"][0]["message"]
+            text = msg.get("content") or ""
             u = data.get("usage", {})
+            details = u.get("prompt_tokens_details") or {}
+            cached = u.get("prompt_cache_hit_tokens")
+            if cached is None:
+                cached = details.get("cached_tokens", 0)
             usage = {"input_tokens": u.get("prompt_tokens", 0),
                      "output_tokens": u.get("completion_tokens", 0),
-                     "cached_tokens": u.get("prompt_tokens_details", {}).get("cached_tokens", 0)}
+                     "cached_tokens": cached or 0}
         usage["_latency"] = round(time.time() - t0, 3)
         return text, usage
