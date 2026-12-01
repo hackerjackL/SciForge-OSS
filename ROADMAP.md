@@ -1,6 +1,6 @@
 # SciForge-OSS Roadmap & Current Architecture State
 
-> **Single source of truth** for what is currently implemented vs. planned on top of the 26-node DAG runtime (`kernel/config/phasegraph.json`). Legacy design notes (`docs/ARCHITECTURE_ANALYSIS.md`, `OPTIMIZATION_ANALYSIS.md`, `docs/DEEPMIND_FUSION.md`) are preserved as historical records.
+> **Single source of truth** for what is currently implemented vs. planned on top of the 26-node DAG runtime (`kernel/config/phasegraph.json`). Legacy design notes (`docs/ARCHITECTURE_ANALYSIS.md`, `docs/DEEPMIND_FUSION.md`) are preserved as historical records.
 
 ## Implemented Baseline (v1.8.1 + Upgrade Wave)
 

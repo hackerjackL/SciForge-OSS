@@ -461,6 +461,7 @@ class EventLog:
         self.ws = Path(ws)
         self.path = self.ws / ".sciforge" / "events.ndjson"
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._thread_lock = threading.RLock()
         self._key = _KeyContext()
         self._pin_cache = None
         self._parse_count = 0  # test/diagnostics: cumulative, survives resets
@@ -810,8 +811,9 @@ class EventLog:
         a sidecar lock file (never on events.ndjson itself: appending through a
         locked handle would complicate the offset/inode tracking in _sync).
         """
-        with self._write_lock():
-            return self._emit_locked(phase, kind, payload)
+        with self._thread_lock:
+            with self._write_lock():
+                return self._emit_locked(phase, kind, payload)
 
     @contextlib.contextmanager
     def _write_lock(self):
@@ -928,11 +930,12 @@ class EventLog:
         strict=True raises EventChainError instead of returning events from a
         chained log that failed verification.
         """
-        self._sync()
-        ok, _reason = self._chain_verdict()
-        if strict and not ok:
-            raise EventChainError(self.integrity())
-        return list(self._events)
+        with self._thread_lock:
+            self._sync()
+            ok, _reason = self._chain_verdict()
+            if strict and not ok:
+                raise EventChainError(self.integrity())
+            return list(self._events)
 
     def _level_report(self, log_keyed: bool, log_key_id, ok: bool, legacy: bool,
                       total: int, broken_at, broken_seq, reason: str,
@@ -974,13 +977,14 @@ class EventLog:
 
     def integrity(self) -> dict:
         """Cached chain state (updated by the incremental sync)."""
-        self._sync()
-        ok, reason = self._chain_verdict()
-        return self._level_report(self._log_keyed, self._log_key_id,
-                                  ok, self._legacy,
-                                  len(self._events), self._broken_at,
-                                  self._broken_seq, reason,
-                                  self._head_hash)
+        with self._thread_lock:
+            self._sync()
+            ok, reason = self._chain_verdict()
+            return self._level_report(self._log_keyed, self._log_key_id,
+                                      ok, self._legacy,
+                                      len(self._events), self._broken_at,
+                                      self._broken_seq, reason,
+                                      self._head_hash)
 
     def verify_chain(self) -> dict:
         """Authoritative fresh scan of the file on disk (not the cache)."""

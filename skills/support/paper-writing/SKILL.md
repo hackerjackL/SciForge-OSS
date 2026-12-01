@@ -1,6 +1,6 @@
 ---
 name: paper-writing
-description: "Compose the academic paper from research artifacts via the unified elsarticle template + 5-mode selector + a frontier-gap-consuming Introduction. Includes a pipeline-leakage scrub gate (12-class regex A-L plus the I-frontmatter sub-check, writes LEAKAGE_SCRUB.json), Reproducibility + Data Availability statements, figure-budget check in self-review. Phase 12. Invoke when research artifacts are ready to assemble the manuscript."
+description: "Compose the academic paper from research artifacts via the unified elsarticle template + 5-mode selector + a frontier-gap-consuming Introduction. Includes a pipeline-leakage scrub gate (14-class regex A-N plus the I-frontmatter sub-check, writes LEAKAGE_SCRUB.json), Reproducibility + Data Availability statements, figure-budget check in self-review. Phase 12. Invoke when research artifacts are ready to assemble the manuscript."
 license: MIT
 compatibility: "Any Agent Skills host; LaTeX elsarticle template + Python >= 3.10 stdlib leakage/quality gates."
 allowed-tools: "Read Write Edit Grep Glob"
@@ -43,7 +43,7 @@ Use after experiments, derivations, audits, and figures complete. Produce Title,
    - Trace every Abstract/Conclusion result sentence to a `PASS` claim in `CLAIMS_FROM_RESULTS.md`; open Abstract with method/finding as protagonist; quantify inline.
 4. **Step 3 — Cross-Reference Check**: verify 100% citation↔`.bib` coverage, `\cref{fig:...}`, `\cref{eq:...}`, and `\claimref{C1}`/`(C1)` anchors matching `CLAIM_ANCHORS.json`.
 5. **Step 3.5 — Pipeline-Leakage Scrub Gate (MANDATORY before compile)**:
-   Run `python3 scripts/leakage_scan.py <workspace> --write-verdict` (scanner version `v3.6-mech`). Any hit fails compile (`LEAKAGE_SCRUB.json`). Rewrite or delete every hit across all 13 classes (`A`–`M`) plus `I-frontmatter`:
+   Run `python3 scripts/leakage_scan.py <workspace> --write-verdict` (scanner version `v3.6-mech`). Any hit fails compile (`LEAKAGE_SCRUB.json`). Rewrite or delete every hit across all 14 classes (`A`–`N`) plus `I-frontmatter`:
 
 | Class | What it catches | Required rewrite |
 |-------|-----------------|------------------|
@@ -61,6 +61,7 @@ Use after experiments, derivations, audits, and figures complete. Produce Title,
 | **K** | Apology / defensive register (`apologize`, `unfortunately`, `regrettably`, `we must acknowledge`, `hopefully`, `our work suffers from limitations`) | State bounded regime facts neutrally |
 | **L** | Internal machinery jargon (`RUNSTATE`, `kernel-enforced`, `promotion gate`, `engineer rounds`, `three-state critic`, `regime ledger`, `integrity monitor`, `rebuttal loop`, `calibrated panel`, `s2 ladder/ablation/audit`, `verdict file/json`) | Standard scientific methods terminology |
 | **M** | Unfilled numeric template slots (`$1.1637_SD$` — decimal + uppercase subscript) | Populate from artifact or delete; verify via `pdftotext` |
+| **N** | Engineering-report register & leftover notes (`in this technical report`, `experimental log`, `TODO`/`TBD`/`FIXME`, `step 1: we`, `executed the script`, `sanity check passed`) | Claim-first academic narrative prose |
 
 6. **Step 4 & 4.5 — Emit Source + Back-Matter Statements**: write `paper/sections/*.tex` and `paper/sections/Z_reproducibility.tex` (`\section*{Reproducibility}` + `\section*{Data Availability}`, symlink `paper/supplementary/` neutrally), `\input` before `\bibliography{}`.
 7. **Step 5 — Self-Review**: execute the full 15-point checklist in [`references/drafting-and-scrub.md`](references/drafting-and-scrub.md), run figure embedding/style gates + anti-AIGC scan (`PAPER_CLAIM_AUDIT.json`), and run the self-check below.

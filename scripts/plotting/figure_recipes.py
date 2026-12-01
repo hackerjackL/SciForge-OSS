@@ -84,10 +84,37 @@ def _fig(spec: dict):
         ax.set_title(spec["title"], fontsize=st.NATURE_FLOOR["title"])
     for y in spec.get("hlines", []):
         ax.axhline(y, color=st.TOKENS["ink-soft"], lw=st.LINEWIDTH["secondary"], ls="--")
+    for x in spec.get("vlines", []):
+        ax.axvline(x, color=st.TOKENS["ink-soft"], lw=st.LINEWIDTH["secondary"], ls="--")
     return fig, ax
 
 
+def _apply_annotations(ax, spec) -> None:
+    """Render callout annotations (`[{x, y, text, dx?, dy?}]`) with halo."""
+    if not isinstance(spec, dict):
+        return
+    for ann in spec.get("annotate") or []:
+        if not isinstance(ann, dict) or "x" not in ann or "y" not in ann or not ann.get("text"):
+            continue
+        dx = float(ann.get("dx", 12))
+        dy = float(ann.get("dy", 12))
+        ax.annotate(
+            str(ann["text"]),
+            xy=(float(ann["x"]), float(ann["y"])),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            fontsize=st.NATURE_FLOOR["annotation"],
+            color=st.INK_TEXT,
+            ha=ann.get("ha", "left" if dx >= 0 else "right"),
+            va=ann.get("va", "bottom" if dy >= 0 else "top"),
+            arrowprops={"arrowstyle": "->", "color": st.TOKENS["ink-soft"], "lw": 0.9},
+            bbox={"boxstyle": "round,pad=0.18", "facecolor": "#FFFFFF", "edgecolor": "none", "alpha": 0.85},
+            zorder=6,
+        )
+
+
 def _finish(fig, ax, spec: Path | dict, outdir: Path):
+    _apply_annotations(ax, spec)
     if isinstance(spec, dict) and spec.get("legend", True):
         handles, _labels = ax.get_legend_handles_labels()
         if handles:  # forest-plot labels via y-ticks, not a legend — skip cleanly
@@ -263,6 +290,7 @@ def _fit_corner_ticklabels(fig, ax):
 @recipe("line-comparison")
 def _line(spec, outdir):
     fig, ax = _fig(spec)
+    endpoints = []
     for i, s in enumerate(spec["series"]):
         sty = st.series_style(i)
         x, y = np.asarray(s["x"], float), np.asarray(s["y"], float)
@@ -271,7 +299,40 @@ def _line(spec, outdir):
                 label=_err_label(s, s.get("stat")))
         if s.get("err") and s.get("stat"):
             st.add_error_band(ax, x, y, np.asarray(s["err"], float), sty["color"])
-    _finish(fig, ax, spec, outdir)
+        if len(x) and len(y):
+            endpoints.append((float(x[-1]), float(y[-1]), str(s["name"]), sty["color"]))
+    finish_spec = spec
+    if spec.get("direct_labels") and endpoints:
+        x_lo, x_hi = ax.get_xlim()
+        y_lo, y_hi = ax.get_ylim()
+        y_span = max(y_hi - y_lo, 1e-6)
+        min_gap = 0.08 * y_span
+        endpoints.sort(key=lambda item: item[1])
+        placed_y: list[float] = []
+        for xe, ye, name, color in endpoints:
+            y_pos = ye
+            if placed_y and y_pos - placed_y[-1] < min_gap:
+                y_pos = placed_y[-1] + min_gap
+            placed_y.append(y_pos)
+            ax.annotate(
+                name,
+                xy=(xe, ye),
+                xytext=(xe + (0.025 * max(x_hi - x_lo, 1e-6) if not spec.get("log_x") else xe * 0.08), y_pos),
+                fontsize=st.NATURE_FLOOR["annotation"],
+                fontweight="bold",
+                color=color,
+                va="center",
+                ha="left",
+                bbox={"boxstyle": "square,pad=0.1", "facecolor": "#FFFFFF", "edgecolor": "none", "alpha": 0.85},
+                zorder=5,
+            )
+        if spec.get("log_x"):
+            ax.set_xlim(x_lo, x_hi * 1.4)
+        else:
+            ax.set_xlim(x_lo, x_hi + 0.22 * max(x_hi - x_lo, 1e-6))
+        if spec.get("legend") is not True:
+            finish_spec = {**spec, "legend": False}
+    _finish(fig, ax, finish_spec, outdir)
 
 
 @recipe("bar-grouped")
@@ -307,12 +368,27 @@ def _scatter(spec, outdir):
         if spec.get("fit", True) and len(x) > 2:
             b1, b0 = np.polyfit(x, y, 1)
             xs = np.linspace(x.min(), x.max(), 100)
-            ax.plot(xs, b0 + b1 * xs, color=sty["color"], lw=st.LINEWIDTH["primary"], ls="--")
+            y_fit = b0 + b1 * xs
+            ax.plot(xs, y_fit, color=sty["color"], lw=st.LINEWIDTH["primary"], ls="--")
+            x_mean = float(np.mean(x))
+            sxx = float(np.sum((x - x_mean) ** 2))
+            if sxx > 0.0:
+                resid = y - (b0 + b1 * x)
+                s_err = float(np.sqrt(np.sum(resid ** 2) / (len(x) - 2)))
+                ci = 1.96 * s_err * np.sqrt(1.0 / len(x) + ((xs - x_mean) ** 2) / sxx)
+                ax.fill_between(xs, y_fit - ci, y_fit + ci, color=sty["color"], alpha=0.14, linewidth=0, zorder=1)
             r = np.corrcoef(x, y)[0, 1]
             if spec.get("annotate_r", True):
-                ax.annotate(f"r = {r:+.2f}", xy=(0.02, 0.97 - 0.12 * i),
+                ax.annotate(f"r = {r:+.2f} (R² = {r * r:.2f})", xy=(0.02, 0.97 - 0.12 * i),
                             xycoords="axes fraction", fontsize=st.NATURE_FLOOR["annotation"])
     _finish(fig, ax, spec, outdir)
+
+
+def _cell_contrast_ink(im, val: float) -> str:
+    """Choose high-contrast black or white ink from the rendered colormap RGBA luminance."""
+    rgba = im.cmap(im.norm(val))
+    lum = 0.2126 * float(rgba[0]) + 0.7152 * float(rgba[1]) + 0.0722 * float(rgba[2])
+    return "#FFFFFF" if lum < 0.45 else "#000000"
 
 
 @recipe("heatmap")
@@ -332,11 +408,10 @@ def _heatmap(spec, outdir):
     cbar.ax.tick_params(labelsize=st.NATURE_FLOOR["tick_label"])
     cbar.set_ticks([]) if spec.get("bare_cbar") else None
     if spec.get("cell_values"):
-        mid = (float(np.nanmin(data)) + float(np.nanmax(data))) / 2
         for (r, c, v) in spec["cell_values"]:
             ax.text(c, r, str(v), ha="center", va="center",
                     fontsize=st.NATURE_FLOOR["annotation"],
-                    color="#FFFFFF" if float(data[r][c]) > mid else "#000000")
+                    color=_cell_contrast_ink(im, float(data[r][c])))
     if spec.get("x_labels"):
         ax.set_xticks(range(len(data[0]))); ax.set_xticklabels(spec["x_labels"],
                                                                fontsize=st.NATURE_FLOOR["tick_label"])
@@ -699,12 +774,18 @@ def _panel(spec, outdir):
     cols = spec.get("cols", min(len(panels), 2))
     st.apply_matplotlib_style()
 
-    # Estimate the figure-level legend footprint BEFORE any axes exist:
-    # gridspec positions its own axes, so the bottom band must be passed to
-    # add_gridspec — a later fig.subplots_adjust() does NOT move them
-    # (this was the bug that jammed schematic-led's quant row into the hero).
-    est_handles = sum(max(1, len(p.get("series", []))) for p in panels
-                      if isinstance(p, dict))
+    # Estimate unique legend handles across panels after deduplicating series names.
+    uniq_labels: set[str] = set()
+    for p in panels:
+        if not isinstance(p, dict):
+            continue
+        if p.get("series"):
+            for s in p["series"]:
+                if isinstance(s, dict) and s.get("name"):
+                    uniq_labels.add(str(s["name"]))
+        elif p.get("recipe") == "pareto":
+            uniq_labels.update(("Dominated", "Pareto Frontier"))
+    est_handles = max(len(uniq_labels), 1 if any(isinstance(p, dict) and p.get("series") for p in panels) else 0)
     ncol_est = min(max(est_handles, 1), 4)
     legend_rows_est = (est_handles + ncol_est - 1) // ncol_est if est_handles else 0
     if spec.get("legend", True) is False:
@@ -816,6 +897,7 @@ def _panel(spec, outdir):
     # the gap test, so this is a no-op for line/scatter/hist panels.
     for _i, ax in assignments:
         _fit_xticklabels(fig, ax)
+        _fit_corner_ticklabels(fig, ax)
     figure_audit.write_text_layout(fig, outdir)  # A10 measured layout (v1.7.3)
     fig.savefig(outdir / "output.pdf")
     _write_panel_manifest(fig, [ax for _, ax in assignments], spec, outdir)
@@ -867,9 +949,84 @@ def _render_to_ax(spec, ax):
             ax.hist(np.asarray(s["values"], float), bins=spec.get("bins", 20),
                     histtype="step", lw=st.LINEWIDTH["primary"], color=sty["color"],
                     label=s["name"])
+    elif kind == "calibration":
+        diag = np.linspace(0.0, 1.0, 50)
+        ax.plot(diag, diag, color=st.TOKENS["ink-soft"], lw=st.LINEWIDTH["secondary"],
+                ls="--", label=spec.get("diag_label", "Perfect"))
+        for i, s in enumerate(spec["series"]):
+            sty = st.series_style(i)
+            x = np.asarray(s["x"], float); y = np.asarray(s["y"], float)
+            lbl = _err_label(s, s.get("stat"))
+            if s.get("metric_text"):
+                lbl = f"{lbl} ({s['metric_text']})"
+            ax.plot(x, y, marker=sty["marker"], ms=st.MARKER_SIZE_MIN,
+                    lw=st.LINEWIDTH["primary"], color=sty["color"], label=lbl)
+            if s.get("err"):
+                st.add_error_band(ax, x, y, np.asarray(s["err"], float), sty["color"])
+        ax.set_xlim(0.0, 1.02); ax.set_ylim(0.0, 1.02)
+    elif kind == "pareto":
+        pts = list(spec["points"])
+        min_x = bool(spec.get("minimize_x", True))
+        min_y = bool(spec.get("minimize_y", True))
+        xs = np.array([float(p["x"]) for p in pts], float)
+        ys = np.array([float(p["y"]) for p in pts], float)
+        def _dom(a_i: int, b_i: int) -> bool:
+            bx = (xs[b_i] <= xs[a_i]) if min_x else (xs[b_i] >= xs[a_i])
+            by = (ys[b_i] <= ys[a_i]) if min_y else (ys[b_i] >= ys[a_i])
+            st_cmp = ((xs[b_i] < xs[a_i] if min_x else xs[b_i] > xs[a_i])
+                      or (ys[b_i] < ys[a_i] if min_y else ys[b_i] > ys[a_i]))
+            return bool(bx and by and st_cmp)
+        f_idx = sorted((i for i in range(len(pts)) if not any(_dom(i, j) for j in range(len(pts)) if i != j)),
+                       key=lambda idx: xs[idx])
+        d_idx = [i for i in range(len(pts)) if i not in set(f_idx)]
+        if d_idx:
+            ax.scatter(xs[d_idx], ys[d_idx], s=36, color=st.TOKENS["ink-soft"],
+                       edgecolor=st.TOKENS["ink"], linewidth=0.5, alpha=0.65, label="Dominated", zorder=2)
+        if f_idx:
+            ax.plot(xs[f_idx], ys[f_idx], color=st.TOKENS["blue"], lw=st.LINEWIDTH["primary"],
+                    label="Pareto Frontier", zorder=3)
+            ax.scatter(xs[f_idx], ys[f_idx], s=54, marker="D", color=st.TOKENS["blue"],
+                       edgecolor=st.TOKENS["ink"], linewidth=0.8, zorder=4)
+    elif kind == "waterfall":
+        steps = list(spec["steps"])
+        xs = np.arange(len(steps))
+        running = 0.0
+        for idx, step in enumerate(steps):
+            val = float(step["value"])
+            skind = str(step.get("kind", "delta" if 0 < idx < len(steps) - 1 else "total"))
+            if skind == "total":
+                bottom, height = 0.0, val; running = val; col = st.TOKENS["teal"]
+            else:
+                bottom = running if val >= 0 else running + val; height = abs(val); running += val
+                col = st.TOKENS["green"] if val >= 0 else st.TOKENS["crimson"]
+            ax.bar(idx, height, bottom=bottom, width=0.58, color=col, edgecolor=st.TOKENS["ink"], linewidth=0.8)
+        ax.set_xticks(xs); ax.set_xticklabels([str(s["label"]) for s in steps])
+    elif kind == "raincloud":
+        groups = spec["groups"]
+        rng = np.random.default_rng(int(spec.get("seed", 42)))
+        names = []
+        for idx, g in enumerate(groups):
+            vals = np.asarray(g["values"], float); vals = vals[np.isfinite(vals)]
+            names.append(str(g["name"]))
+            if not len(vals):
+                continue
+            sty = st.series_style(idx); base_x = float(idx)
+            std = float(np.std(vals)) or 1e-3; bw = max(1.06 * std * (len(vals) ** (-0.2)), 1e-3)
+            grid = np.linspace(float(vals.min()) - 1.5 * bw, float(vals.max()) + 1.5 * bw, 80)
+            diffs = (grid[:, None] - vals[None, :]) / bw
+            dens = np.mean(np.exp(-0.5 * diffs * diffs), axis=1) / (bw * np.sqrt(2.0 * np.pi))
+            dens = dens / (float(dens.max()) or 1.0) * 0.34
+            ax.fill_betweenx(grid, base_x, base_x + dens, color=sty["color"], alpha=0.35, lw=0)
+            ax.plot(base_x + dens, grid, color=sty["color"], lw=st.LINEWIDTH["primary"])
+            jitter = rng.uniform(-0.24, -0.17, size=len(vals))
+            ax.scatter(base_x + jitter, vals, s=14, color=sty["color"], edgecolor=st.TOKENS["ink"], linewidth=0.4, alpha=0.75)
+        ax.set_xticks(range(len(names))); ax.set_xticklabels(names)
     else:
-        raise ValueError(f"panel-grid sub-recipe must be one of "
-                         f"line-comparison/bar-grouped/scatter-fit/hist-dist, got {kind}")
+        raise ValueError(
+            "panel-grid sub-recipe must be one of "
+            "line-comparison/bar-grouped/scatter-fit/hist-dist/calibration/pareto/waterfall/raincloud, "
+            f"got {kind}"
+        )
     quiet = spec.get("quiet", False)
     fs_ax = st.NATURE_FLOOR["axis_label"] * (0.5 if quiet else 1.0)
     fs_tk = st.NATURE_FLOOR["tick_label"] * (0.55 if quiet else 1.0)

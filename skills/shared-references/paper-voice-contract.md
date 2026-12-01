@@ -91,6 +91,19 @@ vocabulary would otherwise leak, use the scientific equivalent:
 `leakage_scan.py` class L enforces this mechanically at the compile boundary;
 the table exists so writers never meet the gate for the first time at phase 13.
 
+## 4c. Anti-Engineering-Report Rewrite Matrix (leakage class N)
+
+Academic prose must open with the claim or physical/statistical mechanism, never with operator workflow logs or table-reading narration:
+
+| Engineering-report opening (forbidden) | Journal-grade rewrite |
+|---|---|
+| `"In Step 1 we ran the evaluation script and sanity checks passed."` | `"We evaluate hypothesis H across five held-out seeds under fixed protocol P."` |
+| `"Table 1 shows the results. Baseline gets 0.72 and ours gets 0.84."` | `"Model A raises accuracy from 0.72 to 0.84 (Table 1) by eliminating variance at steep gradients."` |
+| `"In this technical report, TODO: expand discussion of failure cases."` | Delete placeholders completely; state bounded regime limits cleanly. |
+| Bulleted execution log inside Results/Discussion | Continuous hypothesis -> mechanism -> quantitative comparison -> implication paragraphs |
+
+`leakage_scan.py` class N blocks leftover engineering-report phrasing mechanically before compilation.
+
 ## 5. Negative vocabulary list (delete on sight)
 
 Flowery intensifiers (`meticulously`, `comprehensive`, `novel` as a

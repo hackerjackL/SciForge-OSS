@@ -90,8 +90,8 @@ Rule: **every hedge must carry a bound** (range / N / CI / regime). A hedge with
 ### 4. Stance-first paragraph order
 Body paragraphs open with the claim/result, then evidence, then (rarely) one bounded hedge. The "apology sandwich" (hedge → weak claim → hedge) is forbidden structure. Rewrite test: delete every hedge — if the claim still stands, fine; if the claim collapses without hedges, the claim is under-evidenced (strengthen evidence or downgrade the claim; never keep hedges load-bearing).
 
-### 5. Machine hooks (class K in scripts/leakage_scan.py)
-Class K counts apology/defense patterns per section; Abstract/Introduction/Methods/Results/Discussion tolerate ZERO hits; Limitations tolerates apology verbs at zero too (boundary statements use the flat register). Verdict `FAIL aigc_apology` / `WARN hedge_flood` go into `PAPER_CLAIM_AUDIT.json.aigc_scan`.
+### 5. Machine hooks (classes K & N in scripts/leakage_scan.py)
+Class K counts apology/defense patterns per section; Abstract/Introduction/Methods/Results/Discussion tolerate ZERO hits; Limitations tolerates apology verbs at zero too (boundary statements use the flat register). Class N blocks engineering-report registers (`in this technical report`, `experimental log`, `step 1: we`, `sanity check passed`, `TODO`/`TBD`/`FIXME`). Verdict `FAIL aigc_apology` / `WARN hedge_flood` go into `PAPER_CLAIM_AUDIT.json.aigc_scan`.
 
 ## Narrative principles
 

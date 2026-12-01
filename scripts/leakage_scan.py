@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Machine pipeline-leakage + AIGC-trace scan (S26) — the code-enforced v3.6-mech scrub gate.
 
-paper-writing Step 3.5 defines the 12 (+1) leakage classes (A-L plus the
+paper-writing Step 3.5 defines the 14 (+1) leakage classes (A-N plus the
 I-frontmatter fabricated-author sub-check) as prose; low-capability hosts run the
 greps inconsistently. This script implements the SAME classes as a mechanical
 scanner (stdlib regex only) and writes the registered verdict file
@@ -66,6 +66,12 @@ CLASSES = {
     # symbol rather than a decimal), and a \newcommand definition is
     # `\newcommand{\Foo}{1.1637}` with no decimal-then-underscore-then-uppercase.
     "M": r"\$\s*\d+\.\d+\s*_\s*[A-Z][A-Za-z]*\s*\$",
+    # class N: engineering-report register, experiment-log framing & leftover notes
+    "N": r"(?i)\bin this (?:technical |engineering )?report\b|\bexperiment(?:al)? log\b|"
+         r"\b(?:TODO|TBD|FIXME)\b|\bstep\s+[1-9]\s*:\s*we\b|"
+         r"\bwe (?:ran|executed) the (?:python |evaluation |benchmark )?script\b|"
+         r"\bsanity check(?:s)? (?:passed|succeeded)\b|\bdebug (?:log|output|trace)\b|"
+         r"\bpipeline (?:stage|module)\s+\d+\b",
 }
 
 FABRICATED_AUTHOR = re.compile(
@@ -129,9 +135,15 @@ def self_test() -> int:
         (p_fm / "main.tex").write_text("\\author{Jane Doe}\\affiliation{Real University}\n")
         hits_fm = scan_tex_files(p_fm) + check_frontmatter(p_fm)
 
-    ok = (len(hits_ok) == 0 and len(hits_path) >= 1 and len(hits_fm) >= 1)
+        p_rep = root / "leak_report" / "paper"
+        p_rep.mkdir(parents=True)
+        (p_rep / "main.tex").write_text("In this technical report, sanity checks passed.\n")
+        hits_rep = scan_tex_files(p_rep) + check_frontmatter(p_rep)
+
+    ok = (len(hits_ok) == 0 and len(hits_path) >= 1 and len(hits_fm) >= 1 and len(hits_rep) >= 1)
     print(json.dumps({"ok": ok, "clean_hits": len(hits_ok),
-                      "path_hits": len(hits_path), "frontmatter_hits": len(hits_fm)}))
+                      "path_hits": len(hits_path), "frontmatter_hits": len(hits_fm),
+                      "report_hits": len(hits_rep)}))
     return 0 if ok else 1
 
 

@@ -425,6 +425,8 @@ class Kernel:
                               {"n": len(new_nodes), "anchored": len(anchored)})
             except Exception:
                 pass
+        if pid in ("6b", "6c"):
+            self._sync_candidate_archive(pid)
         if pid in ("3", "14"):
             cand_file = self.ws / ".sciforge" / "refine-logs" / "CANDIDATES.json"
             if cand_file.is_file():
@@ -527,6 +529,24 @@ class Kernel:
             if mc_path.is_file():
                 hints = hints or {}
                 hints["meta_critique"] = str(mc_path.relative_to(self.ws))
+        if pid in ("6b", "6c"):
+            arch_path = self.ws / ".sciforge" / "audits" / "CANDIDATE_ARCHIVE.json"
+            if arch_path.is_file():
+                try:
+                    from .s2.archive import CandidateArchive
+                    arch = CandidateArchive.load(self.ws)
+                    pareto = [e["id"] for e in arch.pareto_frontier()[:3]]
+                    _parent, insp = arch.sample_parent_and_inspiration()
+                    if pareto or insp:
+                        hints = hints or {}
+                        if pareto:
+                            hints["archive_pareto"] = ", ".join(pareto)
+                        if insp:
+                            hints["archive_inspiration"] = (
+                                f"{insp['id']} (score={insp['score']}, bin={insp['behavior_bin']})"
+                            )
+                except Exception:
+                    pass
         # Loop-backs must change state (Loop-Back discipline rule 2): a phase
         # re-entered by L2/L4/L6/L13 is told, in its own bundle, what the
         # previous attempt left behind — so "re-run the same input unchanged"
@@ -2219,7 +2239,14 @@ class Kernel:
                         "reason": integrity.get("reason", "event log integrity broken"),
                         "reason_code": "event_log_integrity_broken"}
         from . import skills_pack
-        sp_check = skills_pack.verify(self.ws)
+        expected_manifest_hash = None
+        for ev in self.log.replay():
+            if ev.get("kind") == "run_started":
+                expected_manifest_hash = (ev.get("payload") or {}).get("skills_manifest_hash") or None
+                break
+        if not expected_manifest_hash:
+            expected_manifest_hash = self.rs.data.get("skills_manifest_hash") or None
+        sp_check = skills_pack.verify(self.ws, expected_manifest_hash=expected_manifest_hash)
         if sp_check.get("integrity") == "FAIL":
             self.rs.status = "paused_blocked"
             self.rs.update(reason_code="skills_snapshot_tampered")
@@ -2257,6 +2284,8 @@ class Kernel:
         # Cache the parsed verdict on disk; resume from cache after the checkpoint.
         cache_f = self.ws / ".sciforge" / "host" / f"phase_{pid}.verdict.json"
         from_cache = False
+        if not cache_f.exists() and self._should_run_parallel_group(pid):
+            return self._step_parallel_group(pid)
         if cache_f.exists():
             try:
                 d = json.loads(cache_f.read_text())
@@ -2277,6 +2306,10 @@ class Kernel:
             if str(v.reason_code).startswith("await_host"):
                 time.sleep(5)  # background host job: poll throttle, no busy-wait
             return {"status": "halted", "phase": pid, "reason": v.reason_code or v.notes}
+        return self._finalize_step_verdict(pid, ph, v, cache_f, pending_kill_f, from_cache)
+
+    def _finalize_step_verdict(self, pid: str, ph: dict, v: Verdict, cache_f: Path,
+                               pending_kill_f: Path, from_cache: bool) -> dict:
         br_early = None
         if not from_cache:
             dur = max(0.0, time.time() - self.rs.data.get("phase_started_at", time.time()))
@@ -2291,19 +2324,17 @@ class Kernel:
                                                "api_cost_usd": b_early.get("api_cost_usd")})
                 return {"status": "blocked", "phase": pid,
                         "reason": br_early, "reason_code": br_early}
-        # ---- loop-backs (contract: Loop-Back Integrity Registry, L1-L13) ----
-        # Evaluated once per boundary, BEFORE the checkpoint and before the
-        # generic ERROR halt, because three of the four newly encoded loop-backs
-        # are not verdict-class driven:
-        #   L4  fires on a PASS too — a drifted hash lock is a structural fact,
-        #       not the host's opinion of the phase;
-        #   L6  fires on ERROR, so a toy TIMEOUT gets its one retry instead of
-        #       killing the run with `phase_6b_error`;
-        #   L13 fires on a PASS too — three wording-only rounds are shrinkage
-        #       whatever the last score said.
-        # The legacy FAIL/WARN blocks (L1/L3/L5/L7/L8/L9/L10/L12) keep their
-        # exact previous trigger through the same call.
         d = self.apply_loopbacks(pid, v)
+        if pid in ("2.5", "3", "14") and (v.v in ("WARN", "FAIL") or d.get("action") == "loopback"):
+            try:
+                from .s2 import ideas as s2_ideas
+                s2_ideas.append_meta_critique(self.ws, {
+                    "idea_id": pid,
+                    "failure_mode": v.reason_code or v.v,
+                    "recommendation": (v.notes or "")[:240],
+                })
+            except Exception:
+                pass
         if br_early and d["action"] in ("loopback", "exhausted"):
             self.rs.status = "paused_blocked"
             self.rs.update(reason_code=br_early)
@@ -2409,6 +2440,104 @@ class Kernel:
         self.log.emit(pid, "gate_retry", {"round": used + 1})
         return {"status": "gate_fail", "phase": pid,
                 "failed_gates": b.get("failed", [])}
+
+    def _sync_candidate_archive(self, pid: str) -> None:
+        """Populate/update .sciforge/audits/CANDIDATE_ARCHIVE.json from experiment outputs."""
+        try:
+            from .s2.archive import CandidateArchive
+        except Exception:
+            return
+        exp_dir = self.ws / "experiments"
+        if not exp_dir.is_dir():
+            return
+        arch = CandidateArchive.load(self.ws)
+        updated = False
+        metric_keys = ("score", "primary_metric", "metric", "accuracy", "auc", "f1", "r2")
+        for rf in sorted(exp_dir.rglob("RESULT.json")):
+            try:
+                doc = json.loads(rf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(doc, dict):
+                continue
+            score_val = None
+            for k in metric_keys:
+                v = doc.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    score_val = float(v)
+                    break
+            if score_val is None and isinstance(doc.get("metrics"), dict):
+                for k in metric_keys:
+                    v = doc["metrics"].get(k)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        score_val = float(v)
+                        break
+            if score_val is None:
+                continue
+            cand_id = str(doc.get("id") or rf.relative_to(self.ws).as_posix())
+            b_bin = str(doc.get("mechanism") or doc.get("regime") or doc.get("group") or rf.parent.name)
+            comp = doc.get("complexity") or doc.get("param_count") or doc.get("num_params") or 1.0
+            try:
+                comp_f = float(comp)
+            except (TypeError, ValueError):
+                comp_f = 1.0
+            res = arch.add(cand_id, score_val, behavior_bin=b_bin, complexity=comp_f,
+                           summary=str(doc.get("summary") or doc.get("notes") or "")[:160])
+            updated = updated or bool(res.get("stored"))
+        if updated or arch.cells:
+            arch.save(self.ws)
+            self.log.emit(pid, "archive_updated", {
+                "cells": len(arch.cells),
+                "pareto": arch.as_dict().get("pareto_ids", []),
+            })
+
+    def _parallel_group_for(self, pid: str) -> list[str] | None:
+        for grp in self.graph.parallel_groups():
+            if grp and grp[0] == pid:
+                return list(grp)
+        return None
+
+    def _should_run_parallel_group(self, pid: str) -> bool:
+        if os.environ.get("SCIFORGE_ENABLE_PARALLEL", "").strip().lower() not in ("1", "true", "yes"):
+            return False
+        grp = self._parallel_group_for(pid)
+        if not grp or len(grp) < 2:
+            return False
+        host = self.rs.data.get("host", "manual")
+        if host not in ("mock", *dispatch_mod.BG_HOSTS):
+            return False
+        route = (self.routing() or {}).get("route")
+        for gpid in grp:
+            gph = self.graph.phases.get(gpid)
+            if not gph or gph.get("checkpoint_after"):
+                return False
+            if route and route in gph.get("skip_on_route", []):
+                return False
+        return True
+
+    def _step_parallel_group(self, pid: str) -> dict:
+        grp = self._parallel_group_for(pid) or [pid]
+        res_map = self.run_parallel_group(grp)
+        if any(v.v == "BLOCKED" for v in res_map.values()):
+            self.log.emit(pid, "halted", {"reason": "parallel_await_host", "group": grp})
+            self.rs.write()
+            return {"status": "halted", "phase": pid, "reason": "parallel_await_host", "group": grp}
+        last_res: dict = {"status": "advanced", "from": grp[0], "to": grp[-1]}
+        for gpid in grp:
+            if self.rs.data.get("current_phase") != gpid:
+                break
+            gph = self.graph.phases[gpid]
+            cache_f = self.ws / ".sciforge" / "host" / f"phase_{gpid}.verdict.json"
+            pending_kill_f = self.ws / ".sciforge" / "host" / f"pending_kill_{gpid}.json"
+            last_res = self._finalize_step_verdict(gpid, gph, res_map[gpid], cache_f, pending_kill_f, False)
+            if last_res.get("status") != "advanced":
+                return last_res
+        return {
+            "status": "advanced",
+            "from": grp[0],
+            "to": last_res.get("to"),
+            "parallel_group": grp,
+        }
 
     def run_parallel_group(self, pids: list[str], *, max_workers: int = 3) -> dict[str, Verdict]:
         """Execute independent phases concurrently under a thread-safe lock.

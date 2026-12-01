@@ -312,3 +312,12 @@ def load_meta_critique(ws: Path) -> dict | None:
         return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def append_meta_critique(ws: Path, critique: dict) -> Path:
+    """Append one failure/review critique record and refresh META_CRITIQUE.json."""
+    existing = load_meta_critique(ws) or {}
+    entries = list(existing.get("entries") or [])
+    if isinstance(critique, dict):
+        entries.append(dict(critique))
+    return write_meta_critique(ws, entries)
